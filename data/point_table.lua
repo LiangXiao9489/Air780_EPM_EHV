@@ -118,23 +118,22 @@ EPM_TABLES[2] = {
         protocol_version = "EPM_chiller_1.0.0",   -- 仅说明：机组点表
         slave_dev = {1},
     },
-
     regs = {
-        --机组状态，8bit只读，长度为 [1] 输入寄存器
+        --机组状态，长度为 [1] 输入寄存器
         { num = 1, tag = "机组状态", s_addr = 768, n_addr = 1000, reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r",
           bits = {
               { bit = 0, tag = "机组待机态" }, { bit = 1, tag = "机组正在启动中" }, { bit = 2, tag = "机组运行态" }, { bit = 3, tag = "机组正在停机中" },
               { bit = 4, tag = "机组严重报警态" }, { bit = 8, tag = "机组预热" }, { bit = 9, tag = "机组有故障" }, { bit = 10, tag = "机组防冻" },
           } },
-        --制冷控制温度, 32位浮点型数据，数据单位：℃，长度为 [2] 输入寄存器
+        --制冷控制温度,数据单位：℃，长度为 [1] 输入寄存器
         { num = 2, tag = "制冷控制温度", s_addr = 6401, n_addr = 1001, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --制热控制温度, 32位浮点型数据，数据单位：℃，长度为 [2] 输入寄存器
+        --制热控制温度, 数据单位：℃，长度为 [21] 输入寄存器
         { num = 3, tag = "制热控制温度", s_addr = 6402, n_addr = 1003, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --环境温度, 32位浮点型数据，数据单位：℃，长度为 [2] 输入寄存器
+        --环境温度, 数据单位：℃，长度为 [1] 输入寄存器
         { num = 4, tag = "环境温度", s_addr = 6195, n_addr = 1005, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --出水温度, 32位浮点型数据，数据单位：℃，长度为 [2] 输入寄存器
+        --出水温度, 数据单位：℃，长度为 [1] 输入寄存器
         { num = 5, tag = "出水温度", s_addr = 1203, n_addr = 1007, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --回水温度, 32位浮点型数据，数据单位：℃，长度为 [2] 输入寄存器
+        --回水温度, 数据单位：℃，长度为 [1] 输入寄存器
         { num = 6, tag = "回水温度", s_addr = 6197, n_addr = 1009, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
         --设定模式, 16位无符号整型只读，长度为 [1] 输入寄存器
         { num = 7, tag = "设定模式", s_addr = 6400, n_addr = 1011, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "r"},
