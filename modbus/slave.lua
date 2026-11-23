@@ -5,9 +5,9 @@
 @date    2026.11.18
 @usage
 1. require 即启动：等 u2 上的 Modbus 请求
-2. 从站地址白名单 = 点表 meta.slave_dev 里所有值 + 广播 0x00
-   EPM = {1}，EHV = {240}
-3. 读请求（0x01/0x02/0x03/0x04）：按 (dev_id, n_addr) 查缓存
+2. 从站地址白名单 = 点表 slave_dev 经 meta.uplink_dev 映射后的上行地址 + 广播 0x00
+   EPM = {1} 映射为 {100}；EHV = {240}（未配置时地址不变）
+3. 收到请求后先做 上行地址 → 下行设备号 翻译（req.n_dev），再按 (dev_id, n_addr) 查缓存
 4. 写请求分流（按板型）：
    EPM：转 (dev_id, s_addr) → u1 写穿透 → 更新缓存 → 回显
    EHV：经 store 注册的本地 writer（do_write）→ 更新缓存 → 回显
@@ -23,7 +23,6 @@ local board   = require "board"
 local uart485 = require "hardware"
 local core    = require "core"
 local store   = require "store"
-local pt      = require "point_table"
 
 -- 仅 EPM 有 u1 主站链路；EHV 不加载 u1 锁
 local is_epm    = board.is_epm
@@ -36,11 +35,11 @@ local RESPONSE_TIMEOUT  = 200     -- 读请求等缓存的时间（纯查缓存�
 local WRITE_TIMEOUT     = 2000    -- 写穿透：单次 0x06 / 0x05 等从机的时间
 
 -- ============================================================
--- 从站地址白名单：从点表 meta.slave_dev 派生，加上广播 0x00
+-- 从站地址白名单：点表 slave_dev 经 uplink_dev 映射后的上行地址 + 广播 0x00
 -- ============================================================
 local accepted_dev = {}
-local slave_dev_list = pt.meta.slave_dev or {}
-for _, d in ipairs(slave_dev_list) do
+local uplink_dev_list = store.get_uplink_devs()
+for _, d in ipairs(uplink_dev_list) do
     accepted_dev[d] = true
 end
 accepted_dev[0] = true  -- 广播地址始终允许（但广播请求不回显）
@@ -95,7 +94,7 @@ local function handle_read(req)
 
     for i = 0, req.qty - 1 do
         local n_addr = req.addr + i
-        local slot_data, slot_err = store.read_by_b(req.dev_id, n_addr)
+        local slot_data, slot_err = store.read_by_b(req.n_dev, n_addr)
 
         if slot_data == nil and slot_err == 0x02 then
             return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
@@ -129,7 +128,7 @@ end
 local function handle_write_single(req)
     -- EHV：本机没有 u1，写操作落到 store 注册的本地 writer
     if not is_epm then
-        local ec = local_write_one(req.dev_id, req.addr, req.value)
+        local ec = local_write_one(req.n_dev, req.addr, req.value)
         if ec then
             return core.encode_exception(req.dev_id, req.fc, ec)
         end
@@ -143,7 +142,7 @@ local function handle_write_single(req)
 
     local n_addr = req.addr
 
-    local reg = store.get_reg_by_b(req.dev_id, n_addr)
+    local reg = store.get_reg_by_b(req.n_dev, n_addr)
     if not reg then
         log.warn("slave", "写 非法 dev_id+n_addr=0x" .. string.format("%02X", req.dev_id)
                  .. "." .. n_addr)
@@ -224,7 +223,7 @@ local function handle_write_single_coil(req)
     -- EHV：本地写线圈
     if not is_epm then
         local coil_val = (req.value == 0xFF00) and 1 or 0
-        local ec = local_write_one(req.dev_id, req.addr, coil_val)
+        local ec = local_write_one(req.n_dev, req.addr, coil_val)
         if ec then
             return core.encode_exception(req.dev_id, req.fc, ec)
         end
@@ -238,7 +237,7 @@ local function handle_write_single_coil(req)
 
     local n_addr = req.addr
 
-    local reg = store.get_reg_by_b(req.dev_id, n_addr)
+    local reg = store.get_reg_by_b(req.n_dev, n_addr)
     if not reg then
         log.warn("slave", "写线圈 非法 dev_id+n_addr=0x" .. string.format("%02X", req.dev_id)
                  .. "." .. n_addr)
@@ -315,7 +314,7 @@ local function handle_write_multiple_coils(req)
     if not is_epm then
         for i = 0, req.qty - 1 do
             local v = (req.values[i + 1] and req.values[i + 1] ~= 0) and 1 or 0
-            local ec = local_write_one(req.dev_id, req.addr + i, v)
+            local ec = local_write_one(req.n_dev, req.addr + i, v)
             if ec then
                 return core.encode_exception(req.dev_id, req.fc, ec)
             end
@@ -331,7 +330,7 @@ local function handle_write_multiple_coils(req)
     local regs = {}
 
     for i = 0, req.qty - 1 do
-        local reg = store.get_reg_by_b(req.dev_id, req.addr + i)
+        local reg = store.get_reg_by_b(req.n_dev, req.addr + i)
         if not reg then
             first_err = core.EXCEPTION_ILLEGAL_DATA_ADDRESS
             break
@@ -422,7 +421,7 @@ local function handle_write_multiple(req)
     -- EHV：逐点位本地写寄存器
     if not is_epm then
         for i = 0, req.qty - 1 do
-            local ec = local_write_one(req.dev_id, req.addr + i, req.values[i + 1])
+            local ec = local_write_one(req.n_dev, req.addr + i, req.values[i + 1])
             if ec then
                 return core.encode_exception(req.dev_id, req.fc, ec)
             end
@@ -437,7 +436,7 @@ local function handle_write_multiple(req)
     local regs = {}
     for i = 0, req.qty - 1 do
         local n_addr = req.addr + i
-        local reg = store.get_reg_by_b(req.dev_id, n_addr)
+        local reg = store.get_reg_by_b(req.n_dev, n_addr)
 
         if not reg then
             log.warn("slave", "写穿透(多) 校验失败 错误码=0x02",
@@ -591,7 +590,7 @@ sys.taskInit(function()
     end
 
     local accepted_str = {}
-    for _, d in ipairs(slave_dev_list) do
+    for _, d in ipairs(uplink_dev_list) do
         accepted_str[#accepted_str + 1] = "0x" .. string.format("%02X", d)
     end
     log.info("slave", "从站启动",
@@ -614,6 +613,10 @@ sys.taskInit(function()
         if not accepted_dev[req.dev_id] then
             goto continue
         end
+
+        -- 上行地址 → 下行设备号：store 内部统一按下行设备号寻址
+        -- 广播 0x00 不做映射，保持原有行为
+        req.n_dev = store.get_down_dev(req.dev_id) or req.dev_id
 
         local resp
         if req.fc == core.FC_READ_COILS

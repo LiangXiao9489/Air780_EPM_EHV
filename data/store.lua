@@ -31,7 +31,10 @@ EPM 的 s_addr 与 n_addr 不同（协议转换）；EHV 二者相同（100 转 
   get_slot_by_tag(dev_id, tag)        按 tag 取 slot（data/errcode/ts）
   get_all_regs()                      展开后的完整 reg 表（采集用）
   get_regs_by_dev(dev_id)             按设备取 regs
-  get_devs()                          返回 slave_dev 列表
+  get_devs()                          返回 slave_dev 列表（下行设备号）
+  get_uplink_devs()                   返回上行从站地址列表（重映射后）
+  get_up_dev(down_dev)                下行设备号 → 上行地址（无映射返回自身）
+  get_down_dev(up_dev)                上行地址 → 下行设备号（未知返回 nil）
   get_primary_dev()                   返回第一个设备 id（本地 IO 用）
   has_n_addr(dev_id, n_addr)          判断 B 侧地址是否存在
   get_point_values()                  按点位聚合当前缓存值（上报用）
@@ -60,7 +63,10 @@ local cache_b = {}        -- cache_b[dev_id][n_addr] = slot
 local regs_by_b = {}      -- regs_by_b[dev_id][n_addr] = 完整 reg
 local regs_by_tag = {}    -- regs_by_tag[dev_id][tag] = 完整 reg（仅 group_offset==0）
 local expanded_regs = {}  -- 展开后的完整点表
-local dev_list = {}       -- slave_dev 原样
+local dev_list = {}       -- slave_dev 原样（下行设备号）
+local up2down = {}        -- 上行从站地址 → 下行设备号
+local down2up = {}        -- 下行设备号 → 上行从站地址
+local uplink_dev_list = {}-- 上行从站地址列表（顺序同 slave_dev）
 
 local writer = nil        -- fn(reg, val) -> ok, err
 
@@ -99,6 +105,30 @@ function _M.init(pt)
     local slave_dev = pt.meta.slave_dev or {}
     local regs_tpl = pt.regs or {}
     dev_list = slave_dev
+
+    -- 上行地址映射：meta.uplink_dev = {[下行设备号] = 上行从站地址}，缺省=相同
+    up2down = {}
+    down2up = {}
+    uplink_dev_list = {}
+    local uplink_map = pt.meta.uplink_dev or {}
+
+    for _, dev_id in ipairs(slave_dev) do
+        local up_dev = uplink_map[dev_id] or dev_id
+        if type(up_dev) ~= "number" or up_dev < 1 or up_dev > 247
+            or up_dev % 1 ~= 0 then
+            log.error("store", "点表错误", "dev_id=" .. dev_id,
+                      "上行地址非法=" .. tostring(up_dev))
+            return false
+        end
+        if up2down[up_dev] then
+            log.error("store", "点表错误", "上行地址重复=" .. up_dev,
+                      "dev_id=" .. dev_id)
+            return false
+        end
+        up2down[up_dev] = dev_id
+        down2up[dev_id] = up_dev
+        uplink_dev_list[#uplink_dev_list + 1] = up_dev
+    end
 
     log.info("store", "开始初始化", "设备数=" .. #slave_dev, "模板寄存器数=" .. #regs_tpl)
 
@@ -250,6 +280,19 @@ end
 
 function _M.get_devs()
     return dev_list
+end
+
+-- 上行/下行设备号映射（从站地址重映射用）
+function _M.get_uplink_devs()
+    return uplink_dev_list
+end
+
+function _M.get_up_dev(down_dev)
+    return down2up[down_dev] or down_dev
+end
+
+function _M.get_down_dev(up_dev)
+    return up2down[up_dev]
 end
 
 function _M.get_primary_dev()
