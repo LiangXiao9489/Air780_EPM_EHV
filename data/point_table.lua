@@ -36,9 +36,10 @@ EPM 设备号重映射：
 
 EPM 多套点表：
   一个 EPM 可能接不同型号的从机，点表按设备型号分多份，硬编码在本文件内；
-  启动时按参数 point_table_id（1/2，默认 1）选择，修改后重启生效。
+  启动时按参数 point_table_id（1/2/3，默认 1）选择，修改后重启生效。
     point_table_id = 1  测试用点表（something1 / coilDemo …）
     point_table_id = 2  机组点表（机组状态 / 制冷控制温度 …）
+    point_table_id = 3  电表点表（西安智能电表，FC03，原值透传）
   meta.protocol_version 只作说明符号，代码不读取、也不上报。
 ]]
 
@@ -163,6 +164,88 @@ EPM_TABLES[2] = {
     },
 }
 
+-- ------------------------------------------------------------
+-- 3 号点表：西安智能电表（标准 Modbus RTU，只读 FC03，原值透传）
+-- ------------------------------------------------------------
+-- 独立设备：dev_id / 上位机从站地址 = 1（电表出厂默认地址）
+-- 电表只支持 FC03 读保持寄存器，所以所有点位 reg_type=3、rw="r"。
+--
+-- 原值透传：网关不做 PT/CT 换算，上位机按下面系数自行换算：
+--   电压  U = RX * PT * 0.1                 (V)
+--   电流  I = RX * CT * 0.001               (A)
+--   功率  P/Q/S = RX * PT * CT              (W / var / VA)
+--   功率因数 PF = RX * 0.001
+--   频率  F = RX * 0.01                     (Hz)
+--   电能  = (高位 * 65536 + 低位) * 0.01 * PT * CT   (kWh / kvarh)
+-- 因此 PT(0x27) / CT(0x28) 也作为点位读出来，供上位机换算。
+--
+-- n_addr = 3000 + 寄存器地址；电能占 2 个连续寄存器（高位在前）。
+-- 不映射 0x25 密码、0x26 通信地址、0x29 波特率等参数区，避免误读误写。
+-- 电表只支持 8N1，meta.port_override 会在选本点表时把 u1 停止位覆盖为 1。
+-- ------------------------------------------------------------
+EPM_TABLES[3] = {
+    meta = {
+        protocol_version = "EPM_meter_1.0.0",   -- 仅说明：电表点表
+        slave_dev        = {1},                 -- 电表从站地址 1
+        uplink_dev       = {[1] = 1},           -- 上位机从站地址 = 1
+        -- 电表只支持 8N1：选本点表时把 u1 停止位覆盖为 1（不落盘）
+        port_override    = {
+            u1 = { stopbits = 1 },
+        },
+    },
+
+    regs = {
+        -- ===== 电压 / 电流（int，1 寄存器）=====
+        { num=1,  tag="ua",  s_addr=0x00, n_addr=3000, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- A 相电压，×PT×0.1 V
+        { num=2,  tag="ub",  s_addr=0x01, n_addr=3001, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- B 相电压，×PT×0.1 V
+        { num=3,  tag="uc",  s_addr=0x02, n_addr=3002, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- C 相电压，×PT×0.1 V
+        { num=4,  tag="ia",  s_addr=0x03, n_addr=3003, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- A 相电流，×CT×0.001 A
+        { num=5,  tag="ib",  s_addr=0x04, n_addr=3004, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- B 相电流，×CT×0.001 A
+        { num=6,  tag="ic",  s_addr=0x05, n_addr=3005, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- C 相电流，×CT×0.001 A
+        { num=7,  tag="in",  s_addr=0x06, n_addr=3006, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 中性线电流，×CT×0.001 A
+
+        -- ===== 功率（int，可能为负，1 寄存器）=====
+        { num=8,  tag="p",   s_addr=0x07, n_addr=3007, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总有功功率，×PT×CT W
+        { num=9,  tag="pa",  s_addr=0x08, n_addr=3008, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相有功功率，×PT×CT W
+        { num=10, tag="pb",  s_addr=0x09, n_addr=3009, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相有功功率，×PT×CT W
+        { num=11, tag="pc",  s_addr=0x0A, n_addr=3010, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相有功功率，×PT×CT W
+        { num=12, tag="q",   s_addr=0x0B, n_addr=3011, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总无功功率，×PT×CT var
+        { num=13, tag="qa",  s_addr=0x0C, n_addr=3012, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相无功功率，×PT×CT var
+        { num=14, tag="qb",  s_addr=0x0D, n_addr=3013, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相无功功率，×PT×CT var
+        { num=15, tag="qc",  s_addr=0x0E, n_addr=3014, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相无功功率，×PT×CT var
+        { num=16, tag="s",   s_addr=0x0F, n_addr=3015, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总视在功率，×PT×CT VA
+        { num=17, tag="sa",  s_addr=0x10, n_addr=3016, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相视在功率，×PT×CT VA
+        { num=18, tag="sb",  s_addr=0x11, n_addr=3017, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相视在功率，×PT×CT VA
+        { num=19, tag="sc",  s_addr=0x12, n_addr=3018, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相视在功率，×PT×CT VA
+
+        -- ===== 功率因数（int，1 寄存器）=====
+        { num=20, tag="pf",  s_addr=0x13, n_addr=3019, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总功率因数，×0.001
+        { num=21, tag="pfa", s_addr=0x14, n_addr=3020, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相功率因数，×0.001
+        { num=22, tag="pfb", s_addr=0x15, n_addr=3021, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相功率因数，×0.001
+        { num=23, tag="pfc", s_addr=0x16, n_addr=3022, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相功率因数，×0.001
+
+        -- ===== 线电压（int，1 寄存器）=====
+        { num=24, tag="uab", s_addr=0x17, n_addr=3023, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- AB 线电压，×PT×0.1 V
+        { num=25, tag="ubc", s_addr=0x18, n_addr=3024, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- BC 线电压，×PT×0.1 V
+        { num=26, tag="uca", s_addr=0x19, n_addr=3025, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- CA 线电压，×PT×0.1 V
+
+        -- ===== 频率（int，1 寄存器）=====
+        { num=27, tag="fa",  s_addr=0x1A, n_addr=3026, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- A 相频率，×0.01 Hz
+        { num=28, tag="fb",  s_addr=0x1B, n_addr=3027, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- B 相频率，×0.01 Hz
+        { num=29, tag="fc",  s_addr=0x1C, n_addr=3028, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- C 相频率，×0.01 Hz
+
+        -- ===== 电能（long，2 寄存器，高位在前）=====
+        { num=30, tag="energy_forward_active",   s_addr=0x1D, n_addr=3029, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 正向有功总电能，×0.01×PT×CT kWh
+        { num=31, tag="energy_reverse_active",   s_addr=0x1F, n_addr=3031, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 反向有功总电能，×0.01×PT×CT kWh
+        { num=32, tag="energy_forward_reactive", s_addr=0x21, n_addr=3033, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 正向无功总电能，×0.01×PT×CT kvarh
+        { num=33, tag="energy_reverse_reactive", s_addr=0x23, n_addr=3035, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 反向无功总电能，×0.01×PT×CT kvarh
+
+        -- ===== 倍率（int，1 寄存器，供上位机换算）=====
+        { num=34, tag="pt",  s_addr=0x27, n_addr=3039, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 电压倍率 PT
+        { num=35, tag="ct",  s_addr=0x28, n_addr=3040, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 电流倍率 CT
+    },
+}
+
 -- ============================================================
 -- EHV：本机 4DI + 4DO，单设备，s_addr = n_addr（100 转 100）
 -- ============================================================
@@ -196,7 +279,7 @@ TABLES.EHV = {
 }
 
 -- ============================================================
--- 按板型返回（EPM 再按 point_table_id 二选一）
+-- 按板型返回（EPM 再按 point_table_id 选择 1/2/3）
 -- ============================================================
 local pt
 

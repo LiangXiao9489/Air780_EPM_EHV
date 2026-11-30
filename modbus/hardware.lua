@@ -179,7 +179,10 @@ end
 
 -- ============================================================
 -- 构造端口表：只构造 enabled 的端口，参数按 config + profile 合成
+-- 优先级：点表运行期覆盖(port_overrides) > config 文件 > profile 默认
 -- ============================================================
+local port_overrides = {}
+
 local function build_ports()
     local names = {}
     for name, p in pairs(profile.ports) do
@@ -191,13 +194,14 @@ local function build_ports()
 
     for _, name in ipairs(names) do
         local p = profile.ports[name]
+        local ov = port_overrides[name] or {}
         local port = {
             name             = name,
             uartid           = p.uartid,
-            baudrate         = config.get(name .. "_baudrate") or p.baudrate,
-            databits         = config.get(name .. "_databits") or p.databits,
-            stopbits         = config.get(name .. "_stopbits") or p.stopbits,
-            parity           = PARITY_MAP[config.get(name .. "_parity") or p.parity] or uart.NONE,
+            baudrate         = ov.baudrate or config.get(name .. "_baudrate") or p.baudrate,
+            databits         = ov.databits or config.get(name .. "_databits") or p.databits,
+            stopbits         = ov.stopbits or config.get(name .. "_stopbits") or p.stopbits,
+            parity           = PARITY_MAP[ov.parity or config.get(name .. "_parity") or p.parity] or uart.NONE,
             order            = uart.LSB,
             buf_size         = 1024,
             en_pin           = p.en_pin,          -- nil = 硬件自动翻转
@@ -299,6 +303,13 @@ end
 
 function _M.get_port(name)
     return ports[name]
+end
+
+-- 点表运行期端口覆盖（不落盘）：在 init() 之前调用
+-- 例：set_port_override({ u1 = { stopbits = 1 } }) —— 只覆盖指定字段
+-- 优先级：override > config 文件 > profile 默认；传 nil 清空
+function _M.set_port_override(tbl)
+    port_overrides = tbl or {}
 end
 
 -- 安装接收钩子（仅供测试/调试）：收到数据时回调 fn(端口名, 数据)

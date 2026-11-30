@@ -53,6 +53,12 @@ else
     -- 5. 传输层：按板型动态初始化 1~N 路 485
     if data_ok then
         local hardware = require "hardware"
+
+        -- 点表可声明运行期端口覆盖（如电表点表把 u1 改成 8N1），必须在 init 之前
+        if pt.meta.port_override then
+            hardware.set_port_override(pt.meta.port_override)
+        end
+
         hardware.init()
 
         -- 6. 采集链路（板型相关）
