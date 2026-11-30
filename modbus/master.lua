@@ -141,14 +141,41 @@ local function poll_block(block)
         return false
     end
 
-    for i, reg in ipairs(block.regs) do
+    -- 写回缓存：按 reg_count 决定写 1 个还是组合写
+    -- u32（reg_count=2）高位在前，拼成一个值后写到 base_s_addr；第 2 个 reg 对象跳过
+    local i = 1
+    while i <= #block.regs do
+        local reg = block.regs[i]
         local raw = resp.values[i]
         if raw == nil then
             log.warn("master", "响应缺值 dev=" .. block.dev_id,
                      "s_addr=" .. reg.s_addr .. " 期望第" .. i .. "个值")
             store.write_by_a(reg.dev_id, reg.s_addr, 0xFFFF, core.EXCEPTION_SLAVE_DEVICE_FAILURE)
+            i = i + 1
+        elseif reg.reg_count and reg.reg_count > 1
+           and (reg.data_type == "u32" or reg.data_type == "i32")
+           and (reg.group_offset == 0) then
+            -- 32 位值：高位在前（Modbus 大端）
+            local low = resp.values[i + 1]
+            if low == nil then
+                log.warn("master", "u32 缺低位 dev=" .. block.dev_id .. " s_addr=" .. reg.s_addr)
+                store.write_by_a(reg.dev_id, reg.s_addr, 0xFFFF, core.EXCEPTION_SLAVE_DEVICE_FAILURE)
+            else
+                local high_word = raw
+                local combined = (high_word * 65536) + low
+                -- i32 取负数（最高位=1 时）
+                if reg.data_type == "i32" and combined >= 0x80000000 then
+                    combined = combined - 0x100000000
+                end
+                -- base slot 存完整值（MQTT callack 取这个）
+                store.write_by_a(reg.dev_id, reg.s_addr, combined, 0)
+                -- 同时把低位 slot 的 errcode 清零，避免 slave 读低字时因未初始化而返回异常
+                store.write_by_a(reg.dev_id, reg.s_addr + 1, low, 0)
+            end
+            i = i + reg.reg_count  -- 跳过后续 group_offset 的 reg 对象
         else
             store.write_by_a(reg.dev_id, reg.s_addr, raw, 0)
+            i = i + 1
         end
     end
 

@@ -95,6 +95,7 @@ local function handle_read(req)
     for i = 0, req.qty - 1 do
         local n_addr = req.addr + i
         local slot_data, slot_err = store.read_by_b(req.n_dev, n_addr)
+        local reg = store.get_reg_by_b(req.n_dev, n_addr)
 
         if slot_data == nil and slot_err == 0x02 then
             return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
@@ -108,7 +109,19 @@ local function handle_read(req)
             end
         end
 
-        values[#values + 1] = slot_data or 0
+        -- u32 / i32 点位：base slot 存完整 32 位值，slave 应答时按 group_offset 拆高低
+        -- group_offset=0 → 高 16 位；group_offset=1 → 低 16 位
+        local val = slot_data or 0
+        if reg and reg.reg_count and reg.reg_count > 1
+           and (reg.data_type == "u32" or reg.data_type == "i32") then
+            if (reg.group_offset or 0) == 0 then
+                val = (val >> 16) & 0xFFFF
+            else
+                val = val & 0xFFFF
+            end
+        end
+
+        values[#values + 1] = val
     end
 
     if first_err then
