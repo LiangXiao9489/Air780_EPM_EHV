@@ -48,7 +48,7 @@ Air780_EPM_EHV/
 │
 ├── modbus/
 │   ├── core.lua                   Modbus RTU 编解码（功能码 01/02/03/04/05/06/0F/10 + 异常码）
-│   ├── hardware.lua               动态初始化启用的端口；DIR 脚翻转与 rs485_delay 延时
+│   ├── hardware.lua               动态初始化启用的端口；DIR 脚翻转与 rs485_delay 延时；set_port_override() 运行期端口覆盖
 │   ├── uart_lock.lua              u1 主站互斥锁（问答口，避免主/从同时发言）
 │   ├── master.lua                 EPM 主站轮询 task（遍历点表按轮询间隔依次下发）
 │   ├── write_through.lua          485 写穿透：store.set_writer 注册项（EPM 用）
@@ -98,19 +98,20 @@ Air780_EPM_EHV/
 | DI | 无 | GPIO36 / 37 / 38 / 16（DI1~DI4） |
 | DO | 无 | GPIO21 / 3 / 35 / 34（DO1~DO4），EN=GPIO22 **常高**（非脉冲锁存） |
 
-### 3.2 运行时差异（由 profile 自动决定）
+### 3.2 运行时差异（由 profile 自动决定，EPM 再按 point_table_id 细分）
 
-| 项目 | EPM | EHV |
-| --- | --- | --- |
-| MQTT 设备 id | 点表 meta.slave_dev（当前 `1`） | **硬编码为 240**（0xF0 = Modbus 合法从站地址上限） |
-| Modbus 从站地址 | `1`（从机号） | `240`，**只接受 240 与广播 0**（白名单在 slave.lua 内） |
-| 采数据源 | `master.lua` 主站轮询 u1 | `sampler.lua` 本地采样 DI/DO |
-| store writer | `write_through.write`（485 写穿透） | `do_write.write`（直接驱动 DO） |
-| 本地采样 | 无 | 500ms 周期（`local_sample_ms`） |
-| set 写使能参数 | `write_through_en`（控制 485 写穿透） | `mqtt_do_en`（控制 MQTT 对 DO 的远程写入） |
-| `/s2` 可用串口参数 | `u1_*` + `u2_*` | **只有 `u2_*`**（`u1_*` set 返回 not_found） |
-| `/s2` 额外参数 | 无 | `local_sample_ms` |
-| report 数据源 | master 轮询填充的 cache | sampler 填充的 cache |
+| 项目 | EPM（point_table_id=1/2，热泵） | EPM（point_table_id=3，电表） | EHV |
+| --- | --- | --- | --- |
+| 下行设备 | 从机地址 1（热泵） | 从机地址 1（电表） | — |
+| Modbus 从站地址 | `1` | `1` | `240` |
+| 采数据源 | master.lua 轮询 u1 | master.lua 轮询 u1（同热泵） | sampler.lua 本地 |
+| store writer | write_through | write_through（电表只读） | do_write |
+| u1 停止位 | profile 默认 2 | **port_override=1**（覆盖，不落盘） | — |
+| report 数据源 | master 轮询填充 | master 轮询填充 | sampler 填充 |
+| MQTT 设备 id | slave_dev = {1} → key="1" | slave_dev = {1} → key="1" | 240 写死 |
+| 本地 IO | 无 | 无 | 4DI + 4DO |
+
+> port_override 是点表 meta 的可选字段，格式 `{ u1 = { stopbits = 1 } }`，在 `hardware.init()` 前调用 `hardware.set_port_override()` 挂入，优先级 override > config 文件 > profile。仅覆盖内存参数，不写 `/gateway_cfg.json`。
 
 ---
 
@@ -142,12 +143,48 @@ Air780_EPM_EHV/
 
 EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 `point_table_id` 选择：
 
-| point_table_id | 点表 | meta.protocol_version |
-| --- | --- | --- |
-| 1（默认） | 测试点表 | `EPM_test_1.0.0`（something1 / coilDemo …） |
-| 2 | 机组点表 | `EPM_chiller_1.0.0`（机组状态 / 制冷控制温度 …） |
+| point_table_id | 点表 | meta.protocol_version | 说明 |
+| --- | --- | --- | --- |
+| 1（默认） | 测试点表 | `EPM_test_1.0.0` | something1 / coilDemo … |
+| 2 | 机组点表 | `EPM_chiller_1.0.0` | 机组状态 / 制冷控制温度 … |
+| 3 | 电表点表 | `EPM_meter_1.0.0` | 西安智能电表（FC03 只读，原值透传） |
 
 修改 `point_table_id` 后需重启生效；`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+
+### 4.2.1 点表 meta 字段
+
+```lua
+meta = {
+    protocol_version = "...",           -- 说明字符串（可选）
+    slave_dev        = {1},              -- 下行物理从机地址列表
+    uplink_dev       = {[1] = 1},        -- 从机地址 → 上位机从站地址映射（可选，默认同值）
+    port_override    = { u1 = {...} },   -- 运行期端口覆盖（可选，不落盘）
+}
+```
+
+### 4.2.2 电表点表（point_table_id=3）
+
+西安智能电表（标准 Modbus RTU，只支持 FC03 读保持寄存器，8N1）：
+
+| 分组 | 点位数 | 寄存器范围 | 数据类型 |
+| --- | --- | --- | --- |
+| 相电压/电流 | 7 | 0x00~0x06 | u16（单位见寄存器表） |
+| 功率（P/Q/S 各三相） | 12 | 0x07~0x12 | i16（反向可能为负） |
+| 功率因数 | 4 | 0x13~0x16 | i16 |
+| 线电压 | 3 | 0x17~0x19 | u16 |
+| 频率 | 3 | 0x1A~0x1C | u16 |
+| 电能（正向/反向，有功/无功） | 4 | 0x1D~0x24 | u32（2 寄存器，高位在前） |
+| PT / CT 倍率 | 2 | 0x27~0x28 | u16（供上位机换算） |
+
+**换算公式**（网关透传，上位机按下列系数自行换算）：
+- 电压 U = RX × PT × 0.1 V
+- 电流 I = RX × CT × 0.001 A
+- 功率 P/Q/S = RX × PT × CT W / var / VA
+- 功率因数 PF = RX × 0.001
+- 频率 F = RX × 0.01 Hz
+- 电能 = (高位 × 65536 + 低位) × 0.01 × PT × CT kWh / kvarh
+
+**不映射** 0x25 密码、0x26 通信地址、0x29 波特率等参数区，避免误读/误写。
 
 ### 4.3 功能码支持
 
@@ -418,7 +455,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | change_check_sec | 5 |
 | report_real_enable | false（关闭定时 real 主动上报） |
 | report_change_enable | false（关闭 change 主动上报） |
-| point_table_id | 1（仅 EPM；1=测试点表 2=机组点表） |
+| point_table_id | 1（仅 EPM；1=测试 2=机组 3=电表） |
 | write_through_en / mqtt_do_en | true |
 | local_sample_ms | 500（仅 EHV） |
 
@@ -484,7 +521,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 
 ### 当前限制（已知，按需扩展）
 
-- **EPM 只支持单物理从机**：point_table.meta.slave_dev 写死为 `{1}`，所有点位都归到 Modbus 从机地址 1，MQTT 设备 ID 固定为字符串 `"1"`。若现场需接多个不同地址的物理从机（如 slave 1 接温湿度、slave 3 接电表），需在点表 schema 中新增 `slave_addr` 字段，master.lua 按字段分组轮询，write_through.lua 按字段路由到正确从机。MQTT 协议层（`d` 的 key = DEV_ID）无需改动，届时 `d` 的 key 就是物理从机地址字符串；
+- **scale_factor / data_type 当前不参与换算**：master 按 `reg_count` 原样读 `u16` 块，`core.lua` 只提供 u16/u32 pack/unpack，无 float32/IEEE 754 解码。电能等多寄存器类型靠 `reg_count=2` 让 store 自动展开，上位机自行组合。若接入 float32 从机，需先在 core.lua 补 `unpack_f32` 再在 master 加类型分支；
 - **EHV 的 mqtt_do_en 只拦截 MQTT 下行**：Modbus 上位机走 u2 写 DO 不受此开关影响。如需要"什么都不能写 DO"的硬锁死，需新增更狠的开关（如 `do_write_en`）放在 `do_write.lua` 入口处；
 - **上报 store 未就绪时不回 setack**：点表解析失败导致 store.init() 返回 false 时，MQTT 下行 set 会直接 return，服务器等超时无响应。现场通过开机日志判断（"store 初始化失败"）；
 - **设备数据 set 失败不写 sys_last_error**：只有网关参数写入失败才写 sys_last_error。设备数据写入失败（485 超时、tag 只读、值非法等）只体现在 setack 的 fail/not_found 数组里，服务器需在 setack 里查错。
