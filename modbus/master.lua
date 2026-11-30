@@ -153,22 +153,27 @@ local function poll_block(block)
             store.write_by_a(reg.dev_id, reg.s_addr, 0xFFFF, core.EXCEPTION_SLAVE_DEVICE_FAILURE)
             i = i + 1
         elseif reg.reg_count and reg.reg_count > 1
-           and (reg.data_type == "u32" or reg.data_type == "i32")
-           and (reg.group_offset == 0) then
-            -- 32 位值：高位在前（Modbus 大端）
+           and (reg.group_offset == 0)
+           and (reg.data_type == "u32" or reg.data_type == "i32" or reg.data_type == "f32") then
+            -- 32 位值（u32 / i32 / f32）：高位寄存器在前（Modbus 大端）
             local low = resp.values[i + 1]
             if low == nil then
-                log.warn("master", "u32 缺低位 dev=" .. block.dev_id .. " s_addr=" .. reg.s_addr)
+                log.warn("master", reg.data_type .. " 缺低位 dev=" .. block.dev_id .. " s_addr=" .. reg.s_addr)
                 store.write_by_a(reg.dev_id, reg.s_addr, 0xFFFF, core.EXCEPTION_SLAVE_DEVICE_FAILURE)
             else
-                local high_word = raw
-                local combined = (high_word * 65536) + low
-                -- i32 取负数（最高位=1 时）
-                if reg.data_type == "i32" and combined >= 0x80000000 then
-                    combined = combined - 0x100000000
+                local val
+                if reg.data_type == "f32" then
+                    -- REAL4：两个寄存器解成 IEEE 754 浮点
+                    val = core.unpack_f32(raw, low)
+                else
+                    val = (raw * 65536) + low
+                    -- i32 取负数（最高位=1 时）
+                    if reg.data_type == "i32" and val >= 0x80000000 then
+                        val = val - 0x100000000
+                    end
                 end
                 -- base slot 存完整值（MQTT callack 取这个）
-                store.write_by_a(reg.dev_id, reg.s_addr, combined, 0)
+                store.write_by_a(reg.dev_id, reg.s_addr, val, 0)
                 -- 同时把低位 slot 的 errcode 清零，避免 slave 读低字时因未初始化而返回异常
                 store.write_by_a(reg.dev_id, reg.s_addr + 1, low, 0)
             end

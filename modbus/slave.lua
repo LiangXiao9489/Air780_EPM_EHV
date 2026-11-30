@@ -109,15 +109,24 @@ local function handle_read(req)
             end
         end
 
-        -- u32 / i32 点位：base slot 存完整 32 位值，slave 应答时按 group_offset 拆高低
+        -- 多寄存器点位（u32/i32/f32）：base slot 存完整值，slave 应答时按 group_offset 拆成 u16
         -- group_offset=0 → 高 16 位；group_offset=1 → 低 16 位
         local val = slot_data or 0
-        if reg and reg.reg_count and reg.reg_count > 1
-           and (reg.data_type == "u32" or reg.data_type == "i32") then
-            if (reg.group_offset or 0) == 0 then
-                val = (val >> 16) & 0xFFFF
-            else
-                val = val & 0xFFFF
+        if reg and reg.reg_count and reg.reg_count > 1 then
+            if reg.data_type == "u32" or reg.data_type == "i32" then
+                if (reg.group_offset or 0) == 0 then
+                    val = (val >> 16) & 0xFFFF
+                else
+                    val = val & 0xFFFF
+                end
+            elseif reg.data_type == "f32" then
+                -- base slot 存的是解码后的浮点数，这里重新打包回 IEEE 754 高低字
+                local hw, lw = core.pack_f32_to_words(slot_data)
+                if (reg.group_offset or 0) == 0 then
+                    val = hw
+                else
+                    val = lw
+                end
             end
         end
 

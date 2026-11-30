@@ -232,6 +232,93 @@ function _M.unpack_u32(s, pos)
 end
 
 -- ============================================================
+-- IEEE 754 单精度浮点（REAL4 / float32）
+-- Modbus 大端约定：高寄存器在前，每个寄存器高字节在前
+--   word_high = 寄存器首字（高 16 位），word_low = 次字（低 16 位）
+-- 若现场实测是寄存器序小端（低字在前），把 big_endian 传 false 即可，一行切换。
+-- ============================================================
+
+-- 两个 16bit 寄存器 → Lua 浮点数
+function _M.unpack_f32(word_high, word_low, big_endian)
+    if big_endian == nil then big_endian = true end
+    word_high = word_high or 0
+    word_low  = word_low  or 0
+    local b1, b2, b3, b4
+    if big_endian then
+        b1 = math.floor(word_high / 256) % 256
+        b2 = word_high % 256
+        b3 = math.floor(word_low / 256) % 256
+        b4 = word_low % 256
+    else
+        -- 寄存器序小端：word_low 才是高 16 位
+        b1 = math.floor(word_low / 256) % 256
+        b2 = word_low % 256
+        b3 = math.floor(word_high / 256) % 256
+        b4 = word_high % 256
+    end
+    -- b1 b2 b3 b4 已是大端 4 字节
+    local sign = math.floor(b1 / 128) % 2
+    local exp  = (b1 % 128) * 2 + math.floor(b2 / 128)
+    local frac = (b2 % 128) * 65536 + b3 * 256 + b4
+
+    if exp == 0 then
+        if frac == 0 then return sign == 1 and -0.0 or 0.0 end
+        -- 非规格化
+        local v = (frac / 8388608) * (2 ^ -126)
+        return sign == 1 and -v or v
+    elseif exp == 255 then
+        if frac == 0 then return sign == 1 and -math.huge or math.huge end
+        return 0 / 0   -- NaN
+    end
+    local v = (1 + frac / 8388608) * (2 ^ (exp - 127))
+    return sign == 1 and -v or v
+end
+
+-- Lua 浮点数 → IEEE 754 大端序的两个 16bit 寄存器（供 slave 应答时拆分）
+-- 返回 high_word, low_word；big_endian=false 时两字对调
+function _M.pack_f32_to_words(value, big_endian)
+    if big_endian == nil then big_endian = true end
+    local bits = _M.f32_to_bits(value or 0)
+    local high_word = math.floor(bits / 65536) % 65536
+    local low_word  = bits % 65536
+    if big_endian then
+        return high_word, low_word
+    end
+    return low_word, high_word
+end
+
+-- Lua 浮点数 → IEEE 754 单精度位模式（整数）
+-- 优先用 string.pack(">f") 精确转换；不可用时纯 Lua 回退（正常范围精确）
+function _M.f32_to_bits(value)
+    if string.pack then
+        local ok, s = pcall(string.pack, ">f", value)
+        if ok and type(s) == "string" and #s == 4 then
+            return s:byte(1) * 16777216 + s:byte(2) * 65536
+                 + s:byte(3) * 256 + s:byte(4)
+        end
+    end
+    -- 纯 Lua 回退
+    if value ~= value then return 0x7FC00000 end          -- NaN
+    if value == math.huge then return 0x7F800000 end
+    if value == -math.huge then return 0xFF800000 end
+    if value == 0 then return 0 end
+    local sign = 0
+    if value < 0 then sign = 1; value = -value end
+    local exp = math.floor(math.log(value) / 0.6931471805599453) + 127
+    if exp < 0 then exp = 0 end
+    if exp > 255 then exp = 255 end
+    local frac
+    if exp == 0 then
+        frac = math.floor(value / (2 ^ -126) * 8388608 + 0.5)
+    else
+        frac = math.floor((value / (2 ^ (exp - 127)) - 1) * 8388608 + 0.5)
+    end
+    if frac < 0 then frac = 0 end
+    if frac >= 8388608 then frac = 8388607 end
+    return sign * 2147483648 + exp * 8388608 + frac
+end
+
+-- ============================================================
 -- 组帧：请求（主站用）
 -- opts = {
 --   dev_id = 1,              -- 从站地址 1~247
