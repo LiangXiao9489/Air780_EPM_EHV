@@ -14,7 +14,7 @@ VERSION = "1.0"
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
 -- 日志开关：放开只输出error
--- log.setLevel(log.LOG_ERROR)
+-- log.setLevel(log.LOG_ERROR) 
 
 -- 启动信息（用 error 级别，日志被屏蔽时仍能打印）
 log.error("main", "====================================================")
