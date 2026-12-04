@@ -148,6 +148,8 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 | 1（默认） | 测试点表 | `EPM_test_1.0.0` | something1 / coilDemo … |
 | 2 | 机组点表 | `EPM_chiller_1.0.0` | 机组状态 / 制冷控制温度 … |
 | 3 | 电表点表 | `EPM_meter_1.0.0` | 西安智能电表（FC03 只读，原值透传） |
+| 4 | 热表点表 | `EPM_heat_meter_1.0.0` | 超声波热表（FC04 只读，REAL4/LONG） |
+| 5 | 德力西电表点表 | `EPM_dtsu6606csp_1.0.0` | DTSU6606csp 导轨电表（FC03 只读，原值透传） |
 
 修改 `point_table_id` 后需重启生效；`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 

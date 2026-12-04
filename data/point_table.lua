@@ -36,11 +36,12 @@ EPM 设备号重映射：
 
 EPM 多套点表：
   一个 EPM 可能接不同型号的从机，点表按设备型号分多份，硬编码在本文件内；
-  启动时按参数 point_table_id（1/2/3/4，默认 1）选择，修改后重启生效。
+  启动时按参数 point_table_id（1/2/3/4/5，默认 1）选择，修改后重启生效。
     point_table_id = 1  测试用点表（something1 / coilDemo …）
     point_table_id = 2  机组点表（机组状态 / 制冷控制温度 …）
     point_table_id = 3  电表点表（西安智能电表，FC03，原值透传）
     point_table_id = 4  热表点表（超声波热表，FC04，REAL4/LONG）
+    point_table_id = 5  德力西 DTSU6606csp 导轨电表（FC03，全只读，原值透传）
   meta.protocol_version 只作说明符号，代码不读取、也不上报。
 ]]
 
@@ -307,6 +308,93 @@ EPM_TABLES[4] = {
     },
 }
 
+-- ------------------------------------------------------------
+-- 5 号点表：德力西 DTSU6606csp 三相四线导轨式电能表（标准 Modbus RTU，FC03 只读）
+-- ------------------------------------------------------------
+-- 依据：DTSU6606csp 使用说明书 附录1 MODBUS-RTU 通讯地址信息表（0 基地址）。
+--
+-- 设计原则：
+--   1. 全表只读（rw="r"）：波特率/通讯地址等可写参量暂不开放，避免误写导致设备失联；
+--      以后要做写时，只需把对应点的 rw 翻成 "rw"，结构无需变动。
+--   2. 原值透传：scale_factor=1，网关不解算，上位机按下列系数自行换算：
+--        电压 U = RX * 0.1        V
+--        电流 I = RX * 0.01       A
+--        功率 P/Q/S = RX * 0.01   kW / kvar / kVA
+--        功率因数 PF = RX * 0.001
+--        频率 F = RX * 0.01       Hz
+--        电能 = RX * 0.01         kWh / kvarh（RX 为 32 位，高位在前）
+--   3. U2 上行地址平移：n_addr = 6000 + s_addr(十进制)，整表落在 6000~7536 段，
+--      与 3 号电表（3000 段）、4 号热表（4000 段）在地址空间上一眼可区分，
+--      避免多设备接入时上位机地址混淆。运行时同一时刻只加载一张表，不会真冲突。
+--   4. 电能为 u32 高位在前（手册约定），与 master.lua / slave.lua 的 u32 处理一致。
+--   5. 特殊命令 FE00H（编程状态）/ FE01H（屏显切换）是只写命令，与"先查点表再应答"
+--      的 store/slave 模型不匹配，暂不入点表；以后做写功能时单独走命令直通分支。
+--
+-- 串口：电表 485 默认 2400bps，meta.port_override 把 u1 波特率覆盖为 2400（不落盘）。
+--       帧格式按 8N1 配置（手册"10 位字格式"描述有歧义，现场不对再改 config 落盘）。
+-- ------------------------------------------------------------
+EPM_TABLES[5] = {
+    meta = {
+        protocol_version = "EPM_dtsu6606csp_1.0.0", -- 仅说明：德力西 DTSU6606csp 导轨电表
+        slave_dev        = {1},                     -- 电表从站地址 1（出厂默认）
+        uplink_dev       = {[1] = 1},               -- 上位机从站地址 = 1
+        -- 电表默认 2400bps：选本点表时把 u1 波特率覆盖为 2400（不落盘）
+        port_override    = {
+            u1 = { baudrate = 2400, stopbits = 1 },
+        },
+    },
+
+    regs = {
+        -- ===== 电能类（u32，2 寄存器，高位在前，×0.01）=====
+        { num=1,  tag="energy_combine_active",  s_addr=0x0000, n_addr=6000, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 当前组合有功总电能，×0.01 kWh
+        { num=2,  tag="energy_forward_active",  s_addr=0x000A, n_addr=6010, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 当前正向有功总电能，×0.01 kWh
+        { num=3,  tag="energy_reverse_active",  s_addr=0x0014, n_addr=6020, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 当前反向有功总电能，×0.01 kWh
+        { num=4,  tag="energy_reactive",        s_addr=0x0186, n_addr=6390, reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 当前无功总电能，×0.01 kvarh
+
+        -- ===== 电参数类：0300H~0316H 连续 23 个寄存器，主站会合并成一次 03 读 =====
+        -- 电压（u16，×0.1 V）
+        { num=5,  tag="ua",  s_addr=0x0300, n_addr=6768, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- A 相电压
+        { num=6,  tag="ub",  s_addr=0x0301, n_addr=6769, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- B 相电压
+        { num=7,  tag="uc",  s_addr=0x0302, n_addr=6770, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- C 相电压
+        -- 电流（u16，×0.01 A）
+        { num=8,  tag="ia",  s_addr=0x0303, n_addr=6771, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- A 相电流
+        { num=9,  tag="ib",  s_addr=0x0304, n_addr=6772, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- B 相电流
+        { num=10, tag="ic",  s_addr=0x0305, n_addr=6773, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- C 相电流
+        -- 瞬时有功功率（i16，×0.01 kW，反向为负）
+        { num=11, tag="pa",  s_addr=0x0306, n_addr=6774, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相瞬时有功功率
+        { num=12, tag="pb",  s_addr=0x0307, n_addr=6775, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相瞬时有功功率
+        { num=13, tag="pc",  s_addr=0x0308, n_addr=6776, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相瞬时有功功率
+        { num=14, tag="p",   s_addr=0x0309, n_addr=6777, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总瞬时有功功率
+        -- 瞬时无功功率（i16，×0.01 kvar，反向为负）
+        { num=15, tag="qa",  s_addr=0x030A, n_addr=6778, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相瞬时无功功率
+        { num=16, tag="qb",  s_addr=0x030B, n_addr=6779, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相瞬时无功功率
+        { num=17, tag="qc",  s_addr=0x030C, n_addr=6780, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相瞬时无功功率
+        { num=18, tag="q",   s_addr=0x030D, n_addr=6781, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总瞬时无功功率
+        -- 瞬时视在功率（u16，×0.01 kVA）
+        { num=19, tag="sa",  s_addr=0x030E, n_addr=6782, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- A 相瞬时视在功率
+        { num=20, tag="sb",  s_addr=0x030F, n_addr=6783, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- B 相瞬时视在功率
+        { num=21, tag="sc",  s_addr=0x0310, n_addr=6784, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- C 相瞬时视在功率
+        { num=22, tag="s",   s_addr=0x0311, n_addr=6785, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 总瞬时视在功率
+        -- 功率因数（i16，×0.001）
+        { num=23, tag="pfa", s_addr=0x0312, n_addr=6786, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- A 相功率因数
+        { num=24, tag="pfb", s_addr=0x0313, n_addr=6787, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- B 相功率因数
+        { num=25, tag="pfc", s_addr=0x0314, n_addr=6788, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- C 相功率因数
+        { num=26, tag="pf",  s_addr=0x0315, n_addr=6789, reg_type=3, reg_count=1, data_type="i16", scale_factor=1, rw="r" }, -- 总功率因数
+        -- 频率（u16，×0.01 Hz）
+        { num=27, tag="freq",s_addr=0x0316, n_addr=6790, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 频率
+
+        -- ===== 参变量类（0404H~0408H）：波特率/屏显/地址等，现只读 =====
+        { num=28, tag="comm_baudrate", s_addr=0x0404, n_addr=7028, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 通信波特率(0=1200/1=2400/2=4800/3=9600)
+        { num=29, tag="screen_time",   s_addr=0x0405, n_addr=7029, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 屏显时间(2~29s)
+        { num=30, tag="comm_addr",     s_addr=0x0406, n_addr=7030, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 通讯地址(1~247)
+        { num=31, tag="meter_const",   s_addr=0x0407, n_addr=7031, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 电表常数
+        { num=32, tag="meter_status",  s_addr=0x0408, n_addr=7032, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 电表状态字(附表3，暂不拆 bit)
+
+        -- ===== 事件记录类 =====
+        { num=33, tag="max_demand",    s_addr=0x0600, n_addr=7536, reg_type=3, reg_count=1, data_type="u16", scale_factor=1, rw="r" }, -- 有功功率最大需量，×0.01 kW
+    },
+}
+
 -- ============================================================
 -- EHV：本机 4DI + 4DO，单设备，s_addr = n_addr（100 转 100）
 -- ============================================================
@@ -340,7 +428,7 @@ TABLES.EHV = {
 }
 
 -- ============================================================
--- 按板型返回（EPM 再按 point_table_id 选择 1/2/3）
+-- 按板型返回（EPM 再按 point_table_id 选择 1/2/3/4/5）
 -- ============================================================
 local pt
 
