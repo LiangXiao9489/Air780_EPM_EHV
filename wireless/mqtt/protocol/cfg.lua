@@ -292,8 +292,9 @@ function cfg.on_set(dev_key, body)
                     mtime[tag] = now
                     if tostring(old) ~= tostring(val) then
                         changed[tag] = tostring(val)
+                        -- 只有真的改了值才标记待重启：全量回写未变化的需重启参数时不误报
+                        if meta.requires_reboot then pending_reboot = true end
                     end
-                    if meta.requires_reboot then pending_reboot = true end
                     log.info("mqtt.cfg", "set 成功", tag, tostring(old) .. " -> " .. tostring(val))
                 end
 
