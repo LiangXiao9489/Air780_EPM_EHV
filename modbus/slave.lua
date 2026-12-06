@@ -120,12 +120,12 @@ local function handle_read(req)
                     val = val & 0xFFFF
                 end
             elseif reg.data_type == "f32" then
-                -- base slot 存的是解码后的浮点数，这里重新打包回 IEEE 754 高低字
-                local hw, lw = core.pack_f32_to_words(slot_data)
+                -- base slot 存的是解码后的浮点数，高字重新打包回 IEEE 754
+                -- 低槽存的是采集时的原始低字，直接原样返回，不能再当浮点打包
                 if (reg.group_offset or 0) == 0 then
-                    val = hw
+                    val = core.pack_f32_to_words(slot_data)
                 else
-                    val = lw
+                    val = slot_data or 0
                 end
             end
         end
