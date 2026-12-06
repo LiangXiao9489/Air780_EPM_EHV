@@ -54,7 +54,7 @@ return {
         u1 = {
             uartid = 1, enabled = true,
             en_pin = 25, en_level = 0, rs485_delay = 20000,
-            baudrate = 9600, databits = 8, stopbits = 2, parity = "N",
+            baudrate = 9600, databits = 8, stopbits = 1, parity = "N",
             clear_rx_on_send = true,
         },
         u2 = {

@@ -61,12 +61,12 @@ DEFAULT_CFG.change_check_sec    = 5   -- 变化数据检测周期（秒）
 
 -- 点表编号（仅 EPM）：1=测试 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表，修改后重启生效
 if board.is_epm then
-    DEFAULT_CFG.point_table_id = 3
+    DEFAULT_CFG.point_table_id = 1
 end
 
 -- 主动上行开关（默认关闭，由平台下发 1 开启）
-DEFAULT_CFG.report_real_enable   = false
-DEFAULT_CFG.report_change_enable = false
+DEFAULT_CFG.report_real_enable   = true
+DEFAULT_CFG.report_change_enable = true
 
 -- 写使能（名字按板型）
 DEFAULT_CFG[profile.write_enable_key] = true
