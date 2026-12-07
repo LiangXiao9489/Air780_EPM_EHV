@@ -75,9 +75,15 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "report_real_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 
 -- 点表编号（仅 EPM）：1=测试 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表，修改后重启生效
+-- 以下三项属于"站点身份"，存 /site_cfg.json（恢复出厂保留）
 if board.is_epm then
     REG.point_table_id = { type = "number", min = 1, max = 5, requires_reboot = true }
+    REG.up_slave_addr  = { type = "number", min = 1, max = 247, requires_reboot = true }
+    REG.meter_index    = { type = "number", min = 1, max = 32,  requires_reboot = true }
+
     PARAM_ORDER[#PARAM_ORDER + 1] = "point_table_id"
+    PARAM_ORDER[#PARAM_ORDER + 1] = "up_slave_addr"
+    PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
 end
 
 -- 写使能（EPM：write_through_en / EHV：mqtt_do_en）
@@ -225,7 +231,7 @@ end
 -- ============================================================
 local ACTIONS = {
     reboot       = true,   -- 立即重启（让落盘的串口参数等生效）
-    factoryReset = true,   -- 删除 /gateway_cfg.json 后重启，恢复代码默认值
+    factoryReset = true,   -- 删除 /gateway_cfg.json 后重启（保留 /site_cfg.json 站点身份）
 }
 
 -- ============================================================

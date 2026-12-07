@@ -1,28 +1,29 @@
 --[[
 @module  config
 @summary 网关运行时配置（JSON 文件持久化，按板型裁剪默认值）
-@version 2.0
-@date    2026.11.18
+@version 3.0
+@date    2026.12.07
 @usage
 所有"运行时可配置"的参数集中管理，文件系统落盘，重启不丢失。
 
-文件位置：/gateway_cfg.json
-首次启动：文件不存在 → 写入本板默认值到文件
-后续启动：文件存在 → 读入内存；OTA 新增字段时 get() 自动 fallback 默认值
+文件分成两个（v3.0 起）：
+  /gateway_cfg.json  业务参数：上报周期、变化阈值、MQTT/串口参数等
+                     恢复出厂（长按 7 秒）会删除本文件
+  /site_cfg.json     站点身份：point_table_id / up_slave_addr / meter_index
+                     恢复出厂不删除（否则多台网关会撞从站地址）
 
-与旧版差异：
-  默认值不再是固定表，而是按 board.profile 生成：
-  - 只有 enabled 的串口才生成 uX_baudrate / uX_databits / uX_stopbits / uX_parity
-  - 写使能参数名由 profile.write_enable_key 决定
-    EPM = write_through_en，EHV = mqtt_do_en（平台侧参数名保持不变）
-  - EHV 额外生成 local_sample_ms
+优先级（仅串口参数涉及）：
+  用户在文件里显式设置过 > 点表运行期覆盖(port_override) > profile 默认
+  "显式设置过" 用 has(key) 判断（文件里有没有这个 key）
+  因此首次启动不再把默认值写进 gateway 文件，只建空文件。
 
 对外 API：
-  get(key)              读参数，文件缺这个 key 时 fallback 默认值
-  set(key, val)         改内存 + 立刻落盘
-  all()                 返回当前内存中的完整 cfg table（只读）
+  get(key)              读参数：文件缺这个 key 时按 站点默认 / 本板默认 回退
+  has(key)              该 key 是否被显式设置过（文件里是否存在）
+  set(key, val)         改内存 + 立刻落盘到对应文件
+  all()                 返回合并后的完整配置（只读）
   defaults()            返回本板默认值表（调试用）
-  factory_reset()       删除配置文件 + 重启
+  factory_reset()       删除 gateway 文件（保留 site 文件）+ 重启
 
 main.lua require 顺序要求：
   require "board"    ← 最先
@@ -36,9 +37,11 @@ local profile = board.profile
 local _M = {}
 
 -- ============================================================
--- 文件路径
+-- 文件路径与版本
 -- ============================================================
 local CONFIG_PATH = "/gateway_cfg.json"
+local SITE_PATH   = "/site_cfg.json"
+local CFG_VER     = 2      -- gateway 文件结构版本（用于旧文件迁移）
 
 -- ============================================================
 -- 默认参数：按板型生成
@@ -59,11 +62,6 @@ end
 DEFAULT_CFG.upload_interval_min = 5   -- MQTT 实时数据上报间隔（分钟）
 DEFAULT_CFG.change_check_sec    = 5   -- 变化数据检测周期（秒）
 
--- 点表编号（仅 EPM）：1=测试 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表，修改后重启生效
-if board.is_epm then
-    DEFAULT_CFG.point_table_id = 1
-end
-
 -- 主动上行开关（默认关闭，由平台下发 1 开启）
 DEFAULT_CFG.report_real_enable   = true
 DEFAULT_CFG.report_change_enable = true
@@ -76,50 +74,137 @@ if profile.local_sample_ms then
     DEFAULT_CFG.local_sample_ms = profile.local_sample_ms
 end
 
+-- ============================================================
+-- 站点身份默认值（仅 EPM）
+-- point_table_id 1=测试 2=机组 3=电表 4=热表 5=德力西
+-- up_slave_addr 对上位机的 Modbus 从站地址
+-- meter_index   第几台表，用于计算上行寄存器基址
+-- ============================================================
+local SITE_DEFAULT = {}
+local SITE_KEYS    = {}
+
+if board.is_epm then
+    SITE_DEFAULT.point_table_id = 1
+    SITE_DEFAULT.up_slave_addr  = 1
+    SITE_DEFAULT.meter_index    = 1
+
+    for k in pairs(SITE_DEFAULT) do SITE_KEYS[k] = true end
+end
+
 -- 内存镜像
-local cfg
+local cfg  = {}   -- gateway 文件内容（只含显式设置过的 key）
+local scfg = {}   -- site 文件内容
 
 -- ============================================================
--- 内部：落盘
+-- 内部：读写 JSON 文件
 -- ============================================================
-local function save()
-    local f = io.open(CONFIG_PATH, "w")
+local function save_to(path, t)
+    local f = io.open(path, "w")
     if f then
-        f:write(json.encode(cfg))
+        f:write(json.encode(t))
         f:close()
     else
-        log.error("config", "写入失败，磁盘可能满了")
+        log.error("config", "写入失败，磁盘可能满了", "文件=" .. path)
+    end
+end
+
+-- 读文件；不存在返回 nil
+local function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local raw = f:read("*a")
+    f:close()
+    local t = json.decode(raw)
+    if type(t) ~= "table" then
+        log.warn("config", "文件损坏，按空表处理", "文件=" .. path)
+        return {}
+    end
+    return t
+end
+
+-- ============================================================
+-- 内部：加载 site 文件（缺失则用默认值创建）
+-- ============================================================
+local site_existed = false
+
+local function load_site()
+    if not board.is_epm then
+        scfg = {}
+        return
+    end
+
+    local t = read_file(SITE_PATH)
+    if t then
+        site_existed = true
+        scfg = t
+        log.info("config", "站点配置已加载", "文件=" .. SITE_PATH)
+    else
+        scfg = {}
+        for k, v in pairs(SITE_DEFAULT) do scfg[k] = v end
+        save_to(SITE_PATH, scfg)
+        log.info("config", "站点配置不存在，已用默认值创建", "文件=" .. SITE_PATH)
     end
 end
 
 -- ============================================================
--- 内部：从文件读或写默认
+-- 内部：加载 gateway 文件
+-- 首次启动只建空文件：默认值不落盘，这样 has() 能区分"用户设置过"与"默认值"
+-- 旧版文件（_cfg_ver 缺失）做一次迁移：
+--   1) 删掉与 profile 默认值相同的串口键（旧版启动时被默认值填充，不算用户设置）
+--   2) point_table_id 迁到 site 文件
 -- ============================================================
-local function load_or_init()
-    local f = io.open(CONFIG_PATH, "r")
-    if f then
-        local raw = f:read("*a")
-        f:close()
-        cfg = json.decode(raw)
-        if type(cfg) ~= "table" then
-            log.warn("config", "文件损坏，用默认值覆盖")
-            cfg = {}
-            save()
-        end
-    else
-        log.info("config", "首次启动，写入默认配置", "板型=" .. board.name)
+local function load_gateway()
+    local t = read_file(CONFIG_PATH)
+
+    if t == nil then
         cfg = {}
-        for k, v in pairs(DEFAULT_CFG) do cfg[k] = v end
-        save()
+        save_to(CONFIG_PATH, cfg)
+        log.info("config", "首次启动，创建空配置文件", "文件=" .. CONFIG_PATH)
+        return
     end
+
+    cfg = t
+    if cfg._cfg_ver == CFG_VER then
+        return
+    end
+
+    -- ---- 旧文件迁移 ----
+    for name, p in pairs(profile.ports) do
+        if p.enabled then
+            for _, field in ipairs({ "baudrate", "databits", "stopbits", "parity" }) do
+                local key = name .. "_" .. field
+                if cfg[key] ~= nil and cfg[key] == DEFAULT_CFG[key] then
+                    cfg[key] = nil
+                end
+            end
+        end
+    end
+
+    if cfg.point_table_id ~= nil then
+        if board.is_epm and not site_existed then
+            scfg.point_table_id = tonumber(cfg.point_table_id) or SITE_DEFAULT.point_table_id
+            save_to(SITE_PATH, scfg)
+        end
+        cfg.point_table_id = nil
+    end
+
+    cfg._cfg_ver = CFG_VER
+    save_to(CONFIG_PATH, cfg)
+    log.info("config", "配置已迁移", "版本=v" .. CFG_VER)
 end
 
 -- ============================================================
 -- 对外 API
 -- ============================================================
 
--- 读参数：文件里有就用文件的，没有就 fallback 默认值
+-- 读参数：站点身份走 site 文件，其余走 gateway 文件；都缺失时用默认值
 function _M.get(key)
+    if SITE_KEYS[key] then
+        local v = scfg[key]
+        if v == nil then return SITE_DEFAULT[key] end
+        return v
+    end
+
     local v = cfg[key]
     if v == nil then
         return DEFAULT_CFG[key]
@@ -127,28 +212,50 @@ function _M.get(key)
     return v
 end
 
--- 写参数：改内存 + 立刻落盘
-function _M.set(key, val)
-    cfg[key] = val
-    save()
+-- 该参数是否被显式设置过（文件里存在）
+function _M.has(key)
+    if SITE_KEYS[key] then
+        return scfg[key] ~= nil
+    end
+    return cfg[key] ~= nil
 end
 
--- 返回完整内存表（调用方只读，别改里面的值，改了不走 save）
+-- 写参数：改内存 + 立刻落盘到对应文件
+function _M.set(key, val)
+    if SITE_KEYS[key] then
+        scfg[key] = val
+        save_to(SITE_PATH, scfg)
+    else
+        cfg[key] = val
+        save_to(CONFIG_PATH, cfg)
+    end
+end
+
+-- 返回合并后的完整配置（调用方只读）
 function _M.all()
-    return cfg
+    local t = {}
+    for k, v in pairs(DEFAULT_CFG) do t[k] = v end
+    for k, v in pairs(SITE_DEFAULT) do t[k] = v end
+    for k, v in pairs(cfg)  do t[k] = v end
+    for k, v in pairs(scfg) do t[k] = v end
+    return t
 end
 
 -- 读本板默认表（调试用）
 function _M.defaults()
-    return DEFAULT_CFG
+    local t = {}
+    for k, v in pairs(DEFAULT_CFG) do t[k] = v end
+    for k, v in pairs(SITE_DEFAULT) do t[k] = v end
+    return t
 end
 
--- 恢复出厂：清空内存配置 → 删除文件 → 重启
+-- 恢复出厂：清空业务配置 → 删除 gateway 文件 → 重启
+-- 站点身份（site 文件）保留，避免多台网关恢复出厂后从站地址冲突
 function _M.factory_reset()
-    log.warn("config", "恢复出厂设置！")
+    log.warn("config", "恢复出厂设置！（保留站点身份）")
     cfg = {}
     os.remove(CONFIG_PATH)
-    log.info("config", "配置文件已删除，即将重启...")
+    log.info("config", "业务配置文件已删除，即将重启...")
     rtos.reboot()
 end
 
@@ -156,7 +263,12 @@ end
 -- 模块加载时自动 init（require "config" 即运行）
 -- 前提：main.lua 已先 require "board"
 -- ============================================================
-load_or_init()
-log.info("config", "初始化完成", "文件=" .. CONFIG_PATH, "板型=" .. board.name)
+load_site()
+load_gateway()
+
+do
+    local site_desc = board.is_epm and ("站点文件=" .. SITE_PATH) or "无站点文件"
+    log.info("config", "初始化完成", "文件=" .. CONFIG_PATH, site_desc, "板型=" .. board.name)
+end
 
 return _M

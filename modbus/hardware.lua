@@ -179,7 +179,8 @@ end
 
 -- ============================================================
 -- 构造端口表：只构造 enabled 的端口，参数按 config + profile 合成
--- 优先级：点表运行期覆盖(port_overrides) > config 文件 > profile 默认
+-- 优先级：用户在配置文件里显式设置过 > 点表运行期覆盖(port_overrides) > profile 默认
+--   "显式设置过" 用 config.has() 判断；点表绑定的是"默认值"，用户改过则以用户为准
 -- ============================================================
 local port_overrides = {}
 
@@ -195,13 +196,22 @@ local function build_ports()
     for _, name in ipairs(names) do
         local p = profile.ports[name]
         local ov = port_overrides[name] or {}
+
+        -- 单字段取值：用户设置 > 点表覆盖 > profile 默认
+        local function pick(field, default)
+            local key = name .. "_" .. field
+            if config.has(key) then return config.get(key) end
+            if ov[field] ~= nil then return ov[field] end
+            return default
+        end
+
         local port = {
             name             = name,
             uartid           = p.uartid,
-            baudrate         = ov.baudrate or config.get(name .. "_baudrate") or p.baudrate,
-            databits         = ov.databits or config.get(name .. "_databits") or p.databits,
-            stopbits         = ov.stopbits or config.get(name .. "_stopbits") or p.stopbits,
-            parity           = PARITY_MAP[ov.parity or config.get(name .. "_parity") or p.parity] or uart.NONE,
+            baudrate         = pick("baudrate", p.baudrate),
+            databits         = pick("databits", p.databits),
+            stopbits         = pick("stopbits", p.stopbits),
+            parity           = PARITY_MAP[pick("parity", p.parity)] or uart.NONE,
             order            = uart.LSB,
             buf_size         = 1024,
             en_pin           = p.en_pin,          -- nil = 硬件自动翻转
