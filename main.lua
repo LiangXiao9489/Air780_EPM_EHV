@@ -69,7 +69,7 @@ else
             local write_through = require "write_through"
             store.set_writer(write_through.write)
 
-            require "master"
+            require "master" 
         else
             -- EHV：本地 DI/DO 采集，写入 store 后由从站/上报消费
             local di_mod = require "di"
