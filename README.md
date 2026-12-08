@@ -153,7 +153,7 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 | 2 | 机组点表 | `EPM_chiller_1.0.0` | 机组状态 / 制冷控制温度 … |
 | 3 | 电表点表 | `EPM_meter_1.0.0` | 西安智能电表（FC03 只读，原值透传） |
 | 4 | 热表点表 | `EPM_heat_meter_2.0.0` | 超声波热表（FC03 只读，REAL4/LONG，上行映射 6 点） |
-| 5 | 德力西电表点表 | `EPM_dtsu6606csp_1.0.0` | DTSU6606csp 导轨电表（FC03 只读，原值透传） |
+| 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，上行映射 4 点，含 2 个派生点） |
 
 修改 `point_table_id` 后需重启生效；该参数存放在 `/site_cfg.json`（站点身份，恢复出厂保留）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 
@@ -168,6 +168,15 @@ meta = {
     port_override    = { u1 = {...} },   -- 运行期端口覆盖（可选，不落盘）
 }
 ```
+
+点位可选字段：
+
+| 字段 | 作用 |
+| --- | --- |
+| `n_addr` | 台内偏移；省略则不映射上行（只采集、MQTT 可见、上位机读该地址回 02） |
+| `up_type` | 上行编码类型；缺省 = `data_type`（原值透传），写了才重新编码（如 u32→REAL） |
+| `up_scale` | 上行倍率；**仅当 `up_type` 存在时生效** |
+| `calc` | 派生点：`{ from="源tag", mode="pos"/"neg", max=上限 }`，不占采集地址，只占上行地址 |
 
 上行地址计算：
 
@@ -228,6 +237,41 @@ meta = {
 `meter_index` 每加 1，上行基址 +100：第 2 台为 44901（PDU 4900），第 3 台 45001（PDU 5000）。
 
 未映射地址（如读 4812）返回异常码 02。
+
+### 4.2.4 德力西电表点表（point_table_id=5）
+
+DTSU6606csp 导轨电表（FC03 只读，**2400/8N1**，由 `port_override` 绑定）：
+
+- 下行：从机地址 1，共计 33 个寄存器点位（电能 4 个 u32、电压/电流/功率等）
+- 数据类型：`u16` / `i16` / `u32`
+- 上行：只映射 4 个点，其余点位 `n_addr` 为空（仅采集，MQTT 可见）
+- 全部点位 `rw="r"`；特殊命令 FE00/FE01 未纳入点表
+
+| 上行偏移 | 上位机地址（meter_index=1） | 点位 | 来源 |
+| --- | --- | --- | --- |
+| 0 | 46401（PDU 6400） | 正向有功电能 | `energy_forward_active`（u32，×0.01 kWh） |
+| 2 | 46403（PDU 6402） | 反向有功电能 | `energy_reverse_active`（u32，×0.01 kWh） |
+| 4 | 46405（PDU 6404） | 正向有功功率 | 派生：`p` 取正部（幅值，0~32767） |
+| 6 | 46407（PDU 6406） | 反向有功功率 | 派生：`p` 取负部绝对值（幅值，0~32767） |
+
+**派生点说明**：设备 `p`（0x0309，i16，反向为负）只有 1 个寄存器，而上位机需要 2 个寄存器。网关按下列规则编码：
+
+```
+正向 = max(p, 0)，反向 = max(-p, 0)     （p = -32768 时饱和为 32767）
+上行 2 寄存器 = [0x0000, 幅值]           （高 16 位补 0，低 15 位为幅值）
+```
+
+点表写法：
+
+```lua
+{ tag="p_forward", n_addr=4, reg_type=3, reg_count=2, data_type="u32", rw="r",
+  calc = { from = "p", mode = "pos", max = 32767 } },
+{ tag="p_reverse", n_addr=6, reg_type=3, reg_count=2, data_type="u32", rw="r",
+  calc = { from = "p", mode = "neg", max = 32767 } },
+```
+
+`meter_index` 每加 1，上行基址 +100：第 2 台为 46501（PDU 6500），第 3 台 46601（PDU 6600）。
+未映射地址（如读 6408）返回异常码 02。
 
 ### 4.3 功能码支持
 
@@ -579,7 +623,8 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 ### 当前限制（已知，按需扩展）
 
 - **scale_factor 当前不参与换算**：master 已支持 `u16/i16/u32/i32/f32` 解码（`core.lua` 提供 `unpack_f32` / `pack_f32_to_words`），但 `scale_factor` 只透传、未参与乘除。若需要单位换算，应在 master 解码后或 report 上报前统一处理；
-- **上行按 `up_type`（缺省=data_type）原值透传**：写了 `up_type` 才会按新类型重新编码（例如 u32→REAL）。LONG + 小数部分合并成 REAL 目前未实现，需要时再加 `up_add`；
+- **上行按 `up_type`（缺省=data_type）原值透传**：写了 `up_type` 才会按新类型重新编码（例如 u32→REAL），此时 `up_scale` 才参与乘除。LONG + 小数部分合并成 REAL 目前未实现，需要时再加 `up_add`；
+- **派生点目前只支持"取正/负部 + 饱和"**：`calc` 的 `pos`/`neg` 用于把一个有符号量拆成两个非负上行量（德力西正/反向有功功率）。其它运算（求和、缩放）目前不支持，需要时再扩展 `calc`；
 - **EHV 的 mqtt_do_en 只拦截 MQTT 下行**：Modbus 上位机走 u2 写 DO 不受此开关影响。如需要"什么都不能写 DO"的硬锁死，需新增更狠的开关（如 `do_write_en`）放在 `do_write.lua` 入口处；
 - **上报 store 未就绪时不回 setack**：点表解析失败导致 store.init() 返回 false 时，MQTT 下行 set 会直接 return，服务器等超时无响应。现场通过开机日志判断（"store 初始化失败"）；
 - **设备数据 set 失败不写 sys_last_error**：只有网关参数写入失败才写 sys_last_error。设备数据写入失败（485 超时、tag 只读、值非法等）只体现在 setack 的 fail/not_found 数组里，服务器需在 setack 里查错。

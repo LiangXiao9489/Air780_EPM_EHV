@@ -206,7 +206,7 @@ end
 -- 调试：每轮轮询结束后打印当前点表全部 tag 的值
 -- 关闭时把 DEBUG_DUMP_POINTS 改成 false 即可
 -- ============================================================
-local DEBUG_DUMP_POINTS = true
+local DEBUG_DUMP_POINTS = false
 local DEBUG_DUMP_PER_LINE = 8      -- 每行打印多少个 tag
 
 local function dump_point_snapshot()
