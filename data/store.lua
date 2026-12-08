@@ -158,6 +158,7 @@ function _M.init(pt)
         for _, tpl in ipairs(regs_tpl) do
             local reg_type = tpl.reg_type
             local count    = tpl.reg_count or 1
+            local is_calc  = tpl.calc ~= nil      -- 派生点：不对应下行寄存器，按来源 tag 计算
             -- n_addr 为"台内偏移"，实际上行地址 = 区基址 + (meter_index-1)*100 + 偏移
             -- n_addr 省略（nil）= 仅采集、不上行
             local n_addr   = tpl.n_addr
@@ -173,10 +174,15 @@ function _M.init(pt)
                           "tag=" .. tostring(tpl.tag), "线圈/离散输入不支持 reg_count>1")
                 return false
             end
+            if is_calc and tpl.s_addr ~= nil then
+                log.error("store", "点表错误", "dev_id=" .. dev_id,
+                          "tag=" .. tostring(tpl.tag), "派生点不能同时指定 s_addr")
+                return false
+            end
 
             -- 区间不重叠校验（n_addr 为空表示不上行，不参与上行校验）
             for i = 0, count - 1 do
-                if cache_a[dev_id][tpl.s_addr + i] then
+                if not is_calc and cache_a[dev_id][tpl.s_addr + i] then
                     log.error("store", "点表错误", "dev_id=" .. dev_id,
                               "s_addr=" .. (tpl.s_addr + i) .. " 重复或区间重叠")
                     return false
@@ -195,7 +201,7 @@ function _M.init(pt)
             end
 
             for i = 0, count - 1 do
-                local s_addr  = tpl.s_addr + i
+                local s_addr  = (not is_calc) and (tpl.s_addr + i) or nil
                 local cur_n   = (n_addr ~= nil) and (n_addr + i) or nil
 
                 local slot = {
@@ -206,7 +212,9 @@ function _M.init(pt)
                     errcode = _M.ERR_UNINIT,
                     ts      = 0,
                 }
-                cache_a[dev_id][s_addr] = slot
+                if s_addr ~= nil then
+                    cache_a[dev_id][s_addr] = slot
+                end
                 if cur_n ~= nil then
                     cache_b[dev_id][cur_n] = slot
                 end
@@ -224,6 +232,8 @@ function _M.init(pt)
                     group_offset = i,
                     data_type    = tpl.data_type,
                     up_type      = tpl.up_type,      -- 上行编码类型（缺省=data_type，原值透传）
+                    up_scale     = tpl.up_scale,     -- 上行倍率（仅 up_type 存在时生效）
+                    calc         = tpl.calc,         -- 派生点定义（from/mode/max）
                     scale_factor = tpl.scale_factor,
                     rw           = rw,
                     ch           = tpl.ch,          -- 仅 EHV 的 DI/DO 有值
@@ -329,6 +339,39 @@ function _M.get_primary_dev()
 end
 
 -- ============================================================
+-- 派生点：按来源 tag + 变换规则计算（不对应下行寄存器）
+-- calc = { from = "p", mode = "pos" | "neg" | "raw", max = 32767 }
+-- ============================================================
+local function calc_value(dev_id, calc)
+    if not calc or not calc.from then return nil, 0x02 end
+    local v, err = _M.read_by_tag(dev_id, calc.from)
+    if v == nil then return nil, err or 0x02 end
+
+    local mode = calc.mode or "raw"
+    if mode == "pos" then
+        if v <= 0 then v = 0 end
+    elseif mode == "neg" then
+        if v >= 0 then v = 0 else v = -v end
+    end
+
+    local maxv = calc.max or 32767
+    if v > maxv then v = maxv end
+    return v, 0
+end
+
+-- 上行读：统一处理普通点位与派生点（slave 用）
+-- 返回: value, errcode, reg
+function _M.read_up(dev_id, n_addr)
+    local reg = _M.get_reg_by_b(dev_id, n_addr)
+    if not reg then return nil, 0x02, nil end
+    if reg.calc then
+        local v, err = calc_value(dev_id, reg.calc)
+        return v, err, reg
+    end
+    local data, err = _M.read_by_b(dev_id, n_addr)
+    return data, err, reg
+end
+
 -- MQTT 专用：按 tag 查 reg / 读缓存值
 -- ============================================================
 function _M.get_reg_by_tag(dev_id, tag)
@@ -341,6 +384,10 @@ function _M.read_by_tag(dev_id, tag)
     if not reg then
         return nil, _M.ERR_UNINIT
     end
+    -- 派生点：按来源点位计算
+    if reg.calc then
+        return calc_value(dev_id, reg.calc)
+    end
     -- 未映射上行的点位（n_addr=nil）直接读采集侧缓存
     if reg.n_addr == nil then
         return _M.read_by_a(dev_id, reg.base_s_addr)
@@ -351,6 +398,13 @@ end
 function _M.get_slot_by_tag(dev_id, tag)
     local reg = _M.get_reg_by_tag(dev_id, tag)
     if not reg then return nil end
+    -- 派生点：构造临时 slot，ts 取来源点位时间
+    if reg.calc then
+        local v, err = calc_value(dev_id, reg.calc)
+        if v == nil then return nil end
+        local src = _M.get_slot_by_tag(dev_id, reg.calc.from)
+        return { data = v, errcode = err or 0, ts = src and src.ts or 0 }
+    end
     if reg.n_addr == nil then
         return cache_a[dev_id] and cache_a[dev_id][reg.base_s_addr]
     end
@@ -405,17 +459,26 @@ function _M.get_point_values()
                 local values = {}
                 local errcode = 0
                 local ts = 0
-                local dev_cache = cache_a[reg.dev_id] or {}
-                for i = 0, (reg.reg_count or 1) - 1 do
-                    local slot = dev_cache[reg.base_s_addr + i]
-                    if slot then
-                        values[#values + 1] = slot.data
-                        if i == 0 then ts = slot.ts or 0 end
-                        if errcode == 0 and slot.errcode and slot.errcode ~= 0 then
-                            errcode = slot.errcode
+                if reg.calc then
+                    -- 派生点：值按来源点位计算，时间戳用来源点位
+                    local v, err = calc_value(reg.dev_id, reg.calc)
+                    local src = _M.get_slot_by_tag(reg.dev_id, reg.calc.from)
+                    values[1] = v
+                    errcode = err or 0
+                    ts = src and src.ts or 0
+                else
+                    local dev_cache = cache_a[reg.dev_id] or {}
+                    for i = 0, (reg.reg_count or 1) - 1 do
+                        local slot = dev_cache[reg.base_s_addr + i]
+                        if slot then
+                            values[#values + 1] = slot.data
+                            if i == 0 then ts = slot.ts or 0 end
+                            if errcode == 0 and slot.errcode and slot.errcode ~= 0 then
+                                errcode = slot.errcode
+                            end
+                        else
+                            values[#values + 1] = nil
                         end
-                    else
-                        values[#values + 1] = nil
                     end
                 end
 

@@ -94,8 +94,8 @@ local function handle_read(req)
 
     for i = 0, req.qty - 1 do
         local n_addr = req.addr + i
-        local slot_data, slot_err = store.read_by_b(req.n_dev, n_addr)
-        local reg = store.get_reg_by_b(req.n_dev, n_addr)
+        -- read_up 统一处理普通点位与派生点（派生点按来源 tag 计算）
+        local slot_data, slot_err, reg = store.read_up(req.n_dev, n_addr)
 
         if slot_data == nil and slot_err == 0x02 then
             return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
@@ -114,6 +114,10 @@ local function handle_read(req)
         -- 上行编码类型：点表写了 up_type 就按它编码（可做协议转换），否则与下行一致（原值透传）
         local dtype = (reg and reg.up_type) or (reg and reg.data_type)
         local val = slot_data or 0
+        -- 上行倍率：仅在显式声明了 up_type（启用协议转换）时生效
+        if reg and reg.up_type and reg.up_scale and reg.up_scale ~= 1 then
+            val = val * reg.up_scale
+        end
         if reg and reg.reg_count and reg.reg_count > 1 then
             if dtype == "u32" or dtype == "i32" then
                 if (reg.group_offset or 0) == 0 then
