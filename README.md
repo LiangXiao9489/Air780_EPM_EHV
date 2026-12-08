@@ -38,7 +38,7 @@ Air780_EPM_EHV/
 │   └── profile_ehv.lua            EHV 硬件资源表
 │
 ├── data/
-│   ├── config.lua                 运行时参数（/gateway_cfg.json 落盘）；默认值按 profile 裁剪
+│   ├── config.lua                 运行时参数（/gateway_cfg.json 业务 + /site_cfg.json 站点身份）；默认值按 profile 裁剪
 │   ├── point_table.lua            点表：EPM 多套（point_table_id 1/2 选择）/ EHV 单套，由 profile 决定
 │   └── store.lua                  统一缓存层：地址双映射 / set_by_tag / writer 注册 / get_point_values
 │
@@ -100,18 +100,19 @@ Air780_EPM_EHV/
 
 ### 3.2 运行时差异（由 profile 自动决定，EPM 再按 point_table_id 细分）
 
-| 项目 | EPM（point_table_id=1/2，热泵） | EPM（point_table_id=3，电表） | EHV |
-| --- | --- | --- | --- |
-| 下行设备 | 从机地址 1（热泵） | 从机地址 1（电表） | — |
-| Modbus 从站地址 | `1` | `1` | `240` |
-| 采数据源 | master.lua 轮询 u1 | master.lua 轮询 u1（同热泵） | sampler.lua 本地 |
-| store writer | write_through | write_through（电表只读） | do_write |
-| u1 停止位 | profile 默认 2 | **port_override=1**（覆盖，不落盘） | — |
-| report 数据源 | master 轮询填充 | master 轮询填充 | sampler 填充 |
-| MQTT 设备 id | slave_dev = {1} → key="1" | slave_dev = {1} → key="1" | 240 写死 |
-| 本地 IO | 无 | 无 | 4DI + 4DO |
+| 项目 | EPM（point_table_id=1/2/4/5） | EHV |
+| --- | --- | --- |
+| 下行设备 | 从机地址 1（按点表） | — |
+| Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | `240` |
+| 采数据源 | master.lua 轮询 u1 | sampler.lua 本地 |
+| store writer | write_through | do_write |
+| u1 串口 | profile 默认 8N2；热表/电表点表通过 `port_override` 绑定 8N1 | — |
+| report 数据源 | master 轮询填充 | sampler 填充 |
+| MQTT 设备 id | slave_dev = {1} → key="1" | 240 写死 |
+| 本地 IO | 无 | 4DI + 4DO |
 
-> port_override 是点表 meta 的可选字段，格式 `{ u1 = { stopbits = 1 } }`，在 `hardware.init()` 前调用 `hardware.set_port_override()` 挂入，优先级 override > config 文件 > profile。仅覆盖内存参数，不写 `/gateway_cfg.json`。
+> port_override 是点表 meta 的可选字段，可写完整四参数（如 `{ u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" } }`），在 `hardware.init()` 前调用 `hardware.set_port_override()` 挂入。
+> 优先级：用户在配置文件里显式设置过 > port_override > profile 默认；点表值只在内存生效，不写 `/gateway_cfg.json`。
 
 ---
 
@@ -121,7 +122,8 @@ Air780_EPM_EHV/
 
 - 从站应答 **统一走 u2**（EPM 从站口 / EHV 唯一启用的口）；
 - EPM 主站轮询走 u1；
-- 当前默认 9600 / 8 / N / 2（EPM u1 是 2 停止位、u2 是 1 停止位），可通过 `/s2/${SN}` 修改 uX_* 参数落盘重启生效。
+- EPM u1 默认 9600/8/N/2，u2 默认 9600/8/N/1；热表点表会把 u1 绑定为 9600/8/N/1；
+- 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），显式改过则优先于点表值并落盘，重启生效；恢复出厂后回到点表/profile 值。
 
 ### 4.2 点表 schema
 
@@ -130,12 +132,14 @@ Air780_EPM_EHV/
     num        = 1,                -- 点位序号（用于日志）
     tag        = "something1",     -- MQTT 上报 / 下行 set 的 tag（唯一）
     dev        = 1,                -- 设备 id（EPM=从机号，EHV=240 写死）
-    s_addr     = 6400,             -- 从机寄存器地址
-    n_addr     = 6400,             -- 本机从站映射地址（EHV：s_addr = n_addr）
+    s_addr     = 6400,             -- 下行侧地址（EPM：从机寄存器地址）
+    n_addr     = 0,                -- 上行"台内偏移"；实际上行地址 = meta.up_base + (meter_index-1)*100 + n_addr
+                                   -- 省略（nil）= 仅采集、不对上行暴露（读该地址回 02）
     reg_type   = 3,                -- 1=线圈(0x)  2=离散量输入(1x)  3=保持寄存器(4x)  4=输入寄存器(3x)
     reg_count  = 1,                -- 寄存器数量
     rw         = "rw",              -- "r"只读 / "rw"可写
-    data_type  = "bool",           -- "bool" / "uint16" / "int16" / ...
+    data_type  = "bool",           -- 下行解析："bool" / "u16" / "i16" / "u32" / "i32" / "f32" ...
+    up_type    = "f32",            -- 可选：上行编码类型（缺省=data_type，原值透传）
     scale_factor = 1,              -- 缩放系数
     ch         = 4,                -- EHV 本地 IO 通道号（DI/DO 用；EPM 无意义）
 }
@@ -148,10 +152,10 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 | 1（默认） | 测试点表 | `EPM_test_1.0.0` | something1 / coilDemo … |
 | 2 | 机组点表 | `EPM_chiller_1.0.0` | 机组状态 / 制冷控制温度 … |
 | 3 | 电表点表 | `EPM_meter_1.0.0` | 西安智能电表（FC03 只读，原值透传） |
-| 4 | 热表点表 | `EPM_heat_meter_1.0.0` | 超声波热表（FC04 只读，REAL4/LONG） |
+| 4 | 热表点表 | `EPM_heat_meter_2.0.0` | 超声波热表（FC03 只读，REAL4/LONG，上行映射 6 点） |
 | 5 | 德力西电表点表 | `EPM_dtsu6606csp_1.0.0` | DTSU6606csp 导轨电表（FC03 只读，原值透传） |
 
-修改 `point_table_id` 后需重启生效；`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+修改 `point_table_id` 后需重启生效；该参数存放在 `/site_cfg.json`（站点身份，恢复出厂保留）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 
 ### 4.2.1 点表 meta 字段
 
@@ -159,10 +163,26 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 meta = {
     protocol_version = "...",           -- 说明字符串（可选）
     slave_dev        = {1},              -- 下行物理从机地址列表
-    uplink_dev       = {[1] = 1},        -- 从机地址 → 上位机从站地址映射（可选，默认同值）
+    uplink_dev       = {[1] = 1},        -- 兜底映射（可选）；优先取 site_cfg.up_slave_addr
+    up_base          = 4800,             -- 上行寄存器区起始（PDU，可选）；缺省 0
     port_override    = { u1 = {...} },   -- 运行期端口覆盖（可选，不落盘）
 }
 ```
+
+上行地址计算：
+
+```
+实际上行地址 = meta.up_base + (site_cfg.meter_index - 1) * 100 + reg.n_addr
+上行从站地址 = site_cfg.up_slave_addr（缺省回落 meta.uplink_dev / dev_id）
+```
+
+站点身份三参数（`/site_cfg.json`，均重启生效）：
+
+| 参数 | 范围 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `point_table_id` | 1~5 | 1 | 选哪套点表 |
+| `up_slave_addr` | 1~247 | 1 | 上位机对本网关的从站地址 |
+| `meter_index` | 1~32 | 1 | 第几台表，每台 +100 寄存器 |
 
 ### 4.2.2 电表点表（point_table_id=3）
 
@@ -187,6 +207,27 @@ meta = {
 - 电能 = (高位 × 65536 + 低位) × 0.01 × PT × CT kWh / kvarh
 
 **不映射** 0x25 密码、0x26 通信地址、0x29 波特率等参数区，避免误读/误写。
+
+### 4.2.3 热表点表（point_table_id=4）
+
+超声波热表（标准 Modbus RTU，现场确认 FC03 可读，9600/8N1）：
+
+- 下行：从机地址 1，寄存器 1~36，18 个点位各占 2 个寄存器
+- 数据类型：`REAL4`（IEEE754 单精度）、`LONG`（32 位无符号整数）
+- 上行：只映射 6 个点，其余 12 个点位 `n_addr` 为空（仅采集，MQTT 可见）
+
+| 上行偏移 | 上位机地址（meter_index=1） | 点位 | 来源 |
+| --- | --- | --- | --- |
+| 0 | 44801（PDU 4800） | 累计热量 | `heat_net`（LONG） |
+| 2 | 44803（PDU 4802） | 瞬时热量 | `heat_flow`（REAL4） |
+| 4 | 44805（PDU 4804） | 累计流量 | `flow_net`（LONG） |
+| 6 | 44807（PDU 4806） | 瞬时流量 | `flow`（REAL4） |
+| 8 | 44809（PDU 4808） | 回水温度 | `temp_return`（REAL4） |
+| 10 | 44811（PDU 4810） | 供水温度 | `temp_supply`（REAL4） |
+
+`meter_index` 每加 1，上行基址 +100：第 2 台为 44901（PDU 4900），第 3 台 45001（PDU 5000）。
+
+未映射地址（如读 4812）返回异常码 02。
 
 ### 4.3 功能码支持
 
@@ -329,8 +370,12 @@ upload_interval_min
 change_check_sec
 report_real_enable
 report_change_enable
-point_table_id       (requires_reboot, 仅 EPM)
 write_through_en
+
+# EPM 站点身份（存 /site_cfg.json，恢复出厂保留）
+point_table_id       (requires_reboot, 仅 EPM)
+up_slave_addr        (requires_reboot, 仅 EPM)
+meter_index          (requires_reboot, 仅 EPM)
 
 # EHV
 u2_baudrate          (requires_reboot)
@@ -356,7 +401,7 @@ local_sample_ms      (requires_reboot)
 
 set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 - `reboot`：先落盘再重启；
-- `factoryReset`：删除 `/gateway_cfg.json` 后重启，恢复代码默认值。
+- `factoryReset`：删除 `/gateway_cfg.json`（业务参数）后重启，恢复代码默认值；**保留 `/site_cfg.json`**（点表编号 / 上行从站地址 / 台序号）。
 
 动作不是配置项，**不落盘、不可读**。
 
@@ -440,10 +485,18 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 
 ## 10. 配置持久化
 
-所有 `/s2/${SN}` set 的参数都会落到 `/gateway_cfg.json`。
-`config.lua` 在启动时：
-1. 先读 /gateway_cfg.json，加载成功 → 与代码默认值合并；
-2. 加载失败（首次启动或文件损坏）→ 用代码默认值，并自动落盘一份。
+所有 `/s2/${SN}` set 的参数都会落盘，但分两个文件：
+
+| 文件 | 内容 | 恢复出厂 |
+| --- | --- | --- |
+| `/gateway_cfg.json` | 业务参数（串口、上报、MQTT 等） | 删除 |
+| `/site_cfg.json` | 站点身份（`point_table_id` / `up_slave_addr` / `meter_index`） | **保留** |
+
+`config.lua` 启动时：
+1. 读 `/gateway_cfg.json`：存在则加载，不存在则建**空文件**（不写默认值，保证点表/profile 默认能生效）；
+2. 读 `/site_cfg.json`：不存在则用默认值（1/1/1）创建；
+3. 读取参数时分层回退：**用户显式设置过 > 点表 port_override > profile 默认**；
+4. 旧版配置文件会自动迁移（删除与 profile 相同的串口键、把 `point_table_id` 搬到 site 文件）。
 
 ### 首次启动时的默认值
 
@@ -451,19 +504,22 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | --- | --- |
 | uX_baudrate | 9600 |
 | uX_databits | 8 |
-| uX_stopbits | 按 profile（EPM u1=2 / 其它=1） |
+| uX_stopbits | 按 profile（EPM u1=2 / 其它=1），点表可覆盖 |
 | uX_parity | N |
 | upload_interval_min | 5 |
 | change_check_sec | 5 |
-| report_real_enable | false（关闭定时 real 主动上报） |
-| report_change_enable | false（关闭 change 主动上报） |
-| point_table_id | 1（仅 EPM；1=测试 2=机组 3=电表） |
+| report_real_enable | true |
+| report_change_enable | true |
+| point_table_id | 1（仅 EPM；1=测试 2=机组 3=电表 4=热表 5=德力西） |
+| up_slave_addr | 1（仅 EPM） |
+| meter_index | 1（仅 EPM） |
 | write_through_en / mqtt_do_en | true |
 | local_sample_ms | 500（仅 EHV） |
 
 ### 复位后生效的参数
 
-串口波特率/数据位/停止位/校验位、`local_sample_ms` 以及 EPM 的 `point_table_id` 修改后需重启才生效（`sys_need_reboot="1"`）。
+串口波特率/数据位/停止位/校验位、`local_sample_ms`，以及 EPM 的 `point_table_id` / `up_slave_addr` / `meter_index`，修改后需重启才生效（`sys_need_reboot="1"`）。
+上报周期、变化检测周期、上报开关**不需要重启**（每轮循环重读参数）。
 
 ---
 
@@ -519,11 +575,11 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 
 - `/scr/${SN}` 的 `his` 历史召回、`ctr` 通用控制（目前只打占位日志）；
 - `/d/${SN}` 断点续传（UP_RESUME 主题）；
-- 自定义上报间隔修改后立即生效（目前 upload_interval_min 修改后重启生效）。
 
 ### 当前限制（已知，按需扩展）
 
-- **scale_factor / data_type 当前不参与换算**：master 按 `reg_count` 原样读 `u16` 块，`core.lua` 只提供 u16/u32 pack/unpack，无 float32/IEEE 754 解码。电能等多寄存器类型靠 `reg_count=2` 让 store 自动展开，上位机自行组合。若接入 float32 从机，需先在 core.lua 补 `unpack_f32` 再在 master 加类型分支；
+- **scale_factor 当前不参与换算**：master 已支持 `u16/i16/u32/i32/f32` 解码（`core.lua` 提供 `unpack_f32` / `pack_f32_to_words`），但 `scale_factor` 只透传、未参与乘除。若需要单位换算，应在 master 解码后或 report 上报前统一处理；
+- **上行按 `up_type`（缺省=data_type）原值透传**：写了 `up_type` 才会按新类型重新编码（例如 u32→REAL）。LONG + 小数部分合并成 REAL 目前未实现，需要时再加 `up_add`；
 - **EHV 的 mqtt_do_en 只拦截 MQTT 下行**：Modbus 上位机走 u2 写 DO 不受此开关影响。如需要"什么都不能写 DO"的硬锁死，需新增更狠的开关（如 `do_write_en`）放在 `do_write.lua` 入口处；
 - **上报 store 未就绪时不回 setack**：点表解析失败导致 store.init() 返回 false 时，MQTT 下行 set 会直接 return，服务器等超时无响应。现场通过开机日志判断（"store 初始化失败"）；
 - **设备数据 set 失败不写 sys_last_error**：只有网关参数写入失败才写 sys_last_error。设备数据写入失败（485 超时、tag 只读、值非法等）只体现在 setack 的 fail/not_found 数组里，服务器需在 setack 里查错。
