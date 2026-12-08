@@ -114,25 +114,36 @@ local function handle_read(req)
         -- 上行编码类型：点表写了 up_type 就按它编码（可做协议转换），否则与下行一致（原值透传）
         local dtype = (reg and reg.up_type) or (reg and reg.data_type)
         local val = slot_data or 0
-        -- 上行倍率：仅在显式声明了 up_type（启用协议转换）时生效
-        if reg and reg.up_type and reg.up_scale and reg.up_scale ~= 1 then
-            val = val * reg.up_scale
-        end
         if reg and reg.reg_count and reg.reg_count > 1 then
-            if dtype == "u32" or dtype == "i32" then
+            -- 协议转换（up_type）：取组首完整语义值（普通点读缓存、派生点按来源计算），
+            -- 再乘上行倍率 up_scale，最后按目标类型重新编码
+            local conv_val
+            if reg.up_type then
                 if (reg.group_offset or 0) == 0 then
-                    val = (val >> 16) & 0xFFFF
+                    conv_val = slot_data or 0
                 else
-                    val = val & 0xFFFF
+                    local bv = store.read_up(reg.dev_id, reg.base_n_addr)
+                    conv_val = bv or 0
+                end
+                if reg.up_scale and reg.up_scale ~= 1 then
+                    conv_val = conv_val * reg.up_scale
+                end
+            end
+
+            if dtype == "u32" or dtype == "i32" then
+                local n = reg.up_type and math.floor(conv_val) or val
+                if (reg.group_offset or 0) == 0 then
+                    val = (n >> 16) & 0xFFFF
+                else
+                    val = n & 0xFFFF
                 end
             elseif dtype == "f32" then
-                -- base slot 存的是解码后的语义值，高字重新打包回 IEEE 754
                 if (reg.group_offset or 0) == 0 then
-                    val = core.pack_f32_to_words(slot_data)
+                    -- 协议转换：由换算后的语义值打包；否则原值透传
+                    val = core.pack_f32_to_words(reg.up_type and conv_val or slot_data)
                 elseif reg.up_type then
-                    -- 指定了上行类型（协议转换）：低字也要由语义值打包，不能用原始低字
-                    local base_val = store.read_by_b(reg.dev_id, reg.base_n_addr)
-                    local _, lw = core.pack_f32_to_words(base_val or 0)
+                    -- 协议转换：低字也由换算后的语义值打包
+                    local _, lw = core.pack_f32_to_words(conv_val)
                     val = lw
                 else
                     -- 原值透传：低槽就是采集到的原始低字，直接返回
