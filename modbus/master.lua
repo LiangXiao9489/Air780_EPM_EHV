@@ -184,7 +184,12 @@ local function poll_block(block)
             end
             i = i + reg.reg_count  -- 跳过后续 group_offset 的 reg 对象
         else
-            store.write_by_a(reg.dev_id, reg.s_addr, raw, 0)
+            -- 单寄存器：按 data_type 处理符号（i16 需要把补码转成有符号数）
+            local val = raw
+            if reg.data_type == "i16" and val >= 0x8000 then
+                val = val - 0x10000
+            end
+            store.write_by_a(reg.dev_id, reg.s_addr, val, 0)
             i = i + 1
         end
     end
@@ -195,6 +200,31 @@ local function poll_block(block)
              "addr=" .. block.start_addr,
              "qty=" .. qty)
     return true
+end
+
+-- ============================================================
+-- 调试：每轮轮询结束后打印当前点表全部 tag 的值
+-- 关闭时把 DEBUG_DUMP_POINTS 改成 false 即可
+-- ============================================================
+local DEBUG_DUMP_POINTS = true
+local DEBUG_DUMP_PER_LINE = 8      -- 每行打印多少个 tag
+
+local function dump_point_snapshot()
+    local items = {}
+    for _, p in ipairs(store.get_point_values()) do
+        local v = p.values and p.values[1]
+        items[#items + 1] = tostring(p.tag) .. "=" .. tostring(v)
+    end
+    if #items == 0 then
+        log.info("master", "点表快照", "(空)")
+        return
+    end
+    for i = 1, #items, DEBUG_DUMP_PER_LINE do
+        local seg = {}
+        local last = math.min(i + DEBUG_DUMP_PER_LINE - 1, #items)
+        for j = i, last do seg[#seg + 1] = items[j] end
+        log.info("master", "点表快照", table.concat(seg, " "))
+    end
 end
 
 -- ============================================================
@@ -246,6 +276,10 @@ sys.taskInit(function()
                  "成功=" .. ok_count, "失败=" .. fail_count,
                  "累计成功=" .. total_ok, "累计失败=" .. total_fail,
                  "成功率=" .. string.format("%.2f%%", rate))
+
+        if DEBUG_DUMP_POINTS then
+            dump_point_snapshot()
+        end
 
         sys.wait(POLL_INTERVAL_MS)
     end
