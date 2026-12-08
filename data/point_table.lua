@@ -192,27 +192,27 @@ EPM_TABLES[2] = {
           reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 回水温度 | 仅采集，上行 PDU 5（5 位 30006-30007）见 return_temp_up
 
         -- ===== 其它单寄存器点 =====
-        { num = 7, tag = "run_mode", zone = "ao", n_addr = 4,
+        { num = 7, tag = "run_mode", s_addr = 6400, zone = "ao", n_addr = 4,
           reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 设定模式 | 上行 PDU 1604（5 位 41605）
-        { num = 8, tag = "defrost_comp_count", zone = "ai", n_addr = 7,
+        { num = 8, tag = "defrost_comp_count", s_addr = 782, zone = "ai", n_addr = 7,
           reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 正在除霜压机数 | 上行 PDU 7（5 位 30008）
-        { num = 9, tag = "water_flow_switch", zone = "di", n_addr = 0,
+        { num = 9, tag = "water_flow_switch", s_addr = 81, zone = "di", n_addr = 0,
           reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 水流开关 | 上行 PDU 3200（5 位 13201）
-        { num = 10, tag = "total_run_time", zone = "ai", n_addr = 8,
+        { num = 10, tag = "total_run_time", s_addr = 6178, zone = "ai", n_addr = 8,
           reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组累计运行时间(h) | 上行 PDU 8（5 位 30009）
-        { num = 11, tag = "comm_fault", zone = "di", n_addr = 1,
+        { num = 11, tag = "comm_fault", s_addr = 1168, zone = "di", n_addr = 1,
           reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 通讯故障 | 上行 PDU 3201（5 位 13202）
 
         -- ===== 只写命令（rw="w"，不参与主站轮询）=====
-        { num = 12, tag = "power_on_cmd", zone = "do", n_addr = 0,
+        { num = 12, tag = "power_on_cmd", s_addr = 0, zone = "do", n_addr = 0,
           reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 启动命令 | 上行 PDU 3200（5 位 03201）
-        { num = 13, tag = "power_off_cmd", zone = "do", n_addr = 1,
+        { num = 13, tag = "power_off_cmd", s_addr = 1, zone = "do", n_addr = 1,
           reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 停机命令 | 上行 PDU 3201（5 位 03202）
-        { num = 14, tag = "reset_cmd", zone = "do", n_addr = 2,
+        { num = 14, tag = "reset_cmd", s_addr = 8, zone = "do", n_addr = 2,
           reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 复位命令 | 上行 PDU 3202（5 位 03203）
 
         -- ===== 模块设置（00#，6433）=====
-        { num = 15, tag = "module_setting", zone = "ao", n_addr = 5,
+        { num = 15, tag = "module_setting", s_addr = 6433, zone = "ao", n_addr = 5,
           reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 00# 模块设置 | 上行 PDU 1605（5 位 41606）
 
         -- ===== 上行 Real 视图（下行 1 个 int16 → 上行 2 个 Real）=====

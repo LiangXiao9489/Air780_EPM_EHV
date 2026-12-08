@@ -206,6 +206,11 @@ function _M.init(pt)
                           "tag=" .. tostring(tpl.tag), "派生点不能同时指定 s_addr")
                 return false
             end
+            if not is_calc and tpl.s_addr == nil then
+                log.error("store", "点表错误", "dev_id=" .. dev_id,
+                          "tag=" .. tostring(tpl.tag), "非派生点缺少 s_addr")
+                return false
+            end
 
             -- 区间不重叠校验（n_addr 为空表示不上行，不参与上行校验）
             for i = 0, count - 1 do
