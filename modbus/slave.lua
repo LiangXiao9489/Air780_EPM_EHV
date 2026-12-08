@@ -111,20 +111,27 @@ local function handle_read(req)
 
         -- 多寄存器点位（u32/i32/f32）：base slot 存完整值，slave 应答时按 group_offset 拆成 u16
         -- group_offset=0 → 高 16 位；group_offset=1 → 低 16 位
+        -- 上行编码类型：点表写了 up_type 就按它编码（可做协议转换），否则与下行一致（原值透传）
+        local dtype = (reg and reg.up_type) or (reg and reg.data_type)
         local val = slot_data or 0
         if reg and reg.reg_count and reg.reg_count > 1 then
-            if reg.data_type == "u32" or reg.data_type == "i32" then
+            if dtype == "u32" or dtype == "i32" then
                 if (reg.group_offset or 0) == 0 then
                     val = (val >> 16) & 0xFFFF
                 else
                     val = val & 0xFFFF
                 end
-            elseif reg.data_type == "f32" then
-                -- base slot 存的是解码后的浮点数，高字重新打包回 IEEE 754
-                -- 低槽存的是采集时的原始低字，直接原样返回，不能再当浮点打包
+            elseif dtype == "f32" then
+                -- base slot 存的是解码后的语义值，高字重新打包回 IEEE 754
                 if (reg.group_offset or 0) == 0 then
                     val = core.pack_f32_to_words(slot_data)
+                elseif reg.up_type then
+                    -- 指定了上行类型（协议转换）：低字也要由语义值打包，不能用原始低字
+                    local base_val = store.read_by_b(reg.dev_id, reg.base_n_addr)
+                    local _, lw = core.pack_f32_to_words(base_val or 0)
+                    val = lw
                 else
+                    -- 原值透传：低槽就是采集到的原始低字，直接返回
                     val = slot_data or 0
                 end
             end

@@ -15,11 +15,15 @@
   s_addr        下行侧地址（点表 A）
                   EPM：从机寄存器地址，主站轮询用
                   EHV：与 n_addr 相同（100 转 100）
-  n_addr        上行侧地址（点表 B），从站应答上位机用
+  n_addr        上行侧地址（"台内偏移"），实际上行地址 =
+                  meta.up_base + (site_cfg.meter_index - 1) * 100 + n_addr
+                  省略（nil）= 仅采集、不对上行暴露（地址读该处返回 02）
   reg_type      1=线圈 2=离散输入 3=保持寄存器 4=输入寄存器
   reg_count     占用寄存器个数，默认 1；线圈/离散只允许 1
   rw            "r" 只读 / "rw" 读写（reg_type=2/4 强制只读）
-  data_type     本地解析用（u16/i16/u32/i32/f32/string/bool）
+  data_type     下行解析用（u16/i16/u32/i32/f32/string/bool）
+  up_type       可选，上行编码类型（缺省 = data_type，即原值透传）
+                  写 up_type="f32" 可把 u32 等整型点位按 REAL 输出给上位机
   scale_factor  原始值 × scale_factor = 实际值
   bits          可选，16 位寄存器内的位定义，仅本地参照
   ch            可选，本机 GPIO 通道号（仅 EHV 的 DI/DO 使用）
@@ -29,20 +33,23 @@
   （现场最多 20 多台从机，不会与 1~30 的从机号冲突；
     240 在 Modbus 合法地址 1~247 范围内）
 
-EPM 设备号重映射：
-  meta.uplink_dev = {[下行设备号] = 上行从站地址}
-  slave_dev 是网关对设备的设备号；uplink_dev 是上位机对网关的从站地址。
-  未配置时上行地址 = 下行设备号（透传）。广播 0x00 不受影响。
+EPM 上行站点身份（/site_cfg.json，恢复出厂保留）：
+  point_table_id   选哪套点表（1/2/3/4/5，默认 1），修改后重启生效
+  up_slave_addr    上位机对本网关的 Modbus 从站地址（默认 1）
+  meter_index      第几台表（1~32，默认 1），用于计算上行寄存器基址
+  meta.uplink_dev  兜底映射（{ [下行设备号] = 上行从站地址 }），
+                   仅在 up_slave_addr 未配置时使用
 
 EPM 多套点表：
   一个 EPM 可能接不同型号的从机，点表按设备型号分多份，硬编码在本文件内；
-  启动时按参数 point_table_id（1/2/3/4/5，默认 1）选择，修改后重启生效。
+  启动时按参数 point_table_id 选择，修改后重启生效。
     point_table_id = 1  测试用点表（something1 / coilDemo …）
     point_table_id = 2  机组点表（机组状态 / 制冷控制温度 …）
     point_table_id = 3  电表点表（西安智能电表，FC03，原值透传）
-    point_table_id = 4  热表点表（超声波热表，FC04，REAL4/LONG）
+    point_table_id = 4  热表点表（超声波热表，FC03，REAL4/LONG，上行映射 6 点）
     point_table_id = 5  德力西 DTSU6606csp 导轨电表（FC03，全只读，原值透传）
   meta.protocol_version 只作说明符号，代码不读取、也不上报。
+  meta.up_base     该设备类型在上位机侧的区域起始（PDU 地址），如热表 4800。
 ]]
 
 local board = require "board"

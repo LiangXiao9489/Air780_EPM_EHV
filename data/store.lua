@@ -223,6 +223,7 @@ function _M.init(pt)
                     reg_count    = count,
                     group_offset = i,
                     data_type    = tpl.data_type,
+                    up_type      = tpl.up_type,      -- 上行编码类型（缺省=data_type，原值透传）
                     scale_factor = tpl.scale_factor,
                     rw           = rw,
                     ch           = tpl.ch,          -- 仅 EHV 的 DI/DO 有值
