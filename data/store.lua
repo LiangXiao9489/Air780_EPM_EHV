@@ -11,7 +11,7 @@
 
 每个 slot 同时存 A 侧 (dev_id, s_addr) 和 B 侧 (dev_id, n_addr)：
   cache_a[dev_id][s_addr] = slot   — 下行采集侧更新用
-  cache_b[dev_id][n_addr] = slot   — 上行从站读取用
+  cache_b[dev_id][reg_type][n_addr] = slot   — 上行从站读取用
 EPM 的 s_addr 与 n_addr 不同（协议转换）；EHV 二者相同（100 转 100）。
 
 写入路径由板型决定，通过 set_writer() 注册：
@@ -23,9 +23,9 @@ EPM 的 s_addr 与 n_addr 不同（协议转换）；EHV 二者相同（100 转 
   set_writer(fn)                      注册写入实现 fn(reg, val) -> ok, err
   set_by_tag(dev_id, tag, val)        统一写入入口（down.lua 用）
   write_by_a(dev_id, s_addr, data, err)  采集成功后写缓存
-  read_by_b(dev_id, n_addr)           从站读缓存（返回 data, errcode）
+  read_by_b(dev_id, reg_type, n_addr)  从站读缓存（返回 data, errcode）
   read_by_a(dev_id, s_addr)           按 A 侧地址读（调试用）
-  get_reg_by_b(dev_id, n_addr)        从站查完整点表配置
+  get_reg_by_b(dev_id, reg_type, n_addr)  从站查完整点表配置
   get_reg_by_tag(dev_id, tag)         按 tag 查完整配置（含 ch / rw）
   read_by_tag(dev_id, tag)            按 tag 读缓存值
   get_slot_by_tag(dev_id, tag)        按 tag 取 slot（data/errcode/ts）
@@ -36,7 +36,7 @@ EPM 的 s_addr 与 n_addr 不同（协议转换）；EHV 二者相同（100 转 
   get_up_dev(down_dev)                下行设备号 → 上行地址（无映射返回自身）
   get_down_dev(up_dev)                上行地址 → 下行设备号（未知返回 nil）
   get_primary_dev()                   返回第一个设备 id（本地 IO 用）
-  has_n_addr(dev_id, n_addr)          判断 B 侧地址是否存在
+  has_n_addr(dev_id, reg_type, n_addr) 判断 B 侧地址是否存在
   get_point_values()                  按点位聚合当前缓存值（上报用）
 
 持久化：纯 RAM，重启后由采集侧重新填充。
@@ -59,8 +59,8 @@ _M.ERR_WRITE     = "write_fail"
 -- 缓存状态
 -- ============================================================
 local cache_a = {}        -- cache_a[dev_id][s_addr] = slot
-local cache_b = {}        -- cache_b[dev_id][n_addr] = slot
-local regs_by_b = {}      -- regs_by_b[dev_id][n_addr] = 完整 reg
+local cache_b = {}        -- cache_b[dev_id][reg_type][n_addr] = slot
+local regs_by_b = {}      -- regs_by_b[dev_id][reg_type][n_addr] = 完整 reg
 local regs_by_tag = {}    -- regs_by_tag[dev_id][tag] = 完整 reg（仅 group_offset==0）
 local expanded_regs = {}  -- 展开后的完整点表
 local dev_list = {}       -- slave_dev 原样（下行设备号）
@@ -81,8 +81,9 @@ end
 -- ============================================================
 -- 判断 (dev_id, n_addr) 是否在 cache_b 里
 -- ============================================================
-local function has_n_addr(dev_id, n_addr)
-    return cache_b[dev_id] and cache_b[dev_id][n_addr] ~= nil
+local function has_n_addr(dev_id, reg_type, n_addr)
+    return cache_b[dev_id] and cache_b[dev_id][reg_type]
+        and cache_b[dev_id][reg_type][n_addr] ~= nil
 end
 _M.has_n_addr = has_n_addr
 
@@ -164,6 +165,13 @@ function _M.init(pt)
 
         for _, tpl in ipairs(regs_tpl) do
             local reg_type = tpl.reg_type
+            if reg_type == nil then
+                log.error("store", "点表错误", "dev_id=" .. dev_id,
+                          "tag=" .. tostring(tpl.tag) .. " 缺少 reg_type")
+                return false
+            end
+            cache_b[dev_id][reg_type] = cache_b[dev_id][reg_type] or {}
+            regs_by_b[dev_id][reg_type] = regs_by_b[dev_id][reg_type] or {}
             local count    = tpl.reg_count or 1
             local is_calc  = tpl.calc ~= nil      -- 派生点：不对应下行寄存器，按来源 tag 计算
             -- 区基址：数字 up_base（3/4/5 表）或按区表（热泵 tpl.zone）
@@ -206,7 +214,7 @@ function _M.init(pt)
                               "s_addr=" .. (tpl.s_addr + i) .. " 重复或区间重叠")
                     return false
                 end
-                if n_addr ~= nil and cache_b[dev_id][n_addr + i] then
+                if n_addr ~= nil and cache_b[dev_id][reg_type][n_addr + i] then
                     log.error("store", "点表错误", "dev_id=" .. dev_id,
                               "n_addr=" .. (n_addr + i) .. " 重复或区间重叠")
                     return false
@@ -235,7 +243,7 @@ function _M.init(pt)
                     cache_a[dev_id][s_addr] = slot
                 end
                 if cur_n ~= nil then
-                    cache_b[dev_id][cur_n] = slot
+                    cache_b[dev_id][reg_type][cur_n] = slot
                 end
 
                 local full_reg = {
@@ -259,7 +267,7 @@ function _M.init(pt)
                     bits         = (i == 0) and tpl.bits or nil,
                 }
                 if cur_n ~= nil then
-                    regs_by_b[dev_id][cur_n] = full_reg
+                    regs_by_b[dev_id][reg_type][cur_n] = full_reg
                 end
                 expanded_regs[#expanded_regs + 1] = full_reg
 
@@ -300,8 +308,9 @@ end
 -- ============================================================
 -- 读取
 -- ============================================================
-function _M.read_by_b(dev_id, n_addr)
-    local slot = cache_b[dev_id] and cache_b[dev_id][n_addr]
+function _M.read_by_b(dev_id, reg_type, n_addr)
+    local by_type = cache_b[dev_id] and cache_b[dev_id][reg_type]
+    local slot = by_type and by_type[n_addr]
     if not slot then
         return nil, 0x02
     end
@@ -317,9 +326,9 @@ end
 -- ============================================================
 -- 点表查询
 -- ============================================================
-function _M.get_reg_by_b(dev_id, n_addr)
-    if not regs_by_b[dev_id] then return nil end
-    return regs_by_b[dev_id][n_addr]
+function _M.get_reg_by_b(dev_id, reg_type, n_addr)
+    local by_type = regs_by_b[dev_id] and regs_by_b[dev_id][reg_type]
+    return by_type and by_type[n_addr] or nil
 end
 
 function _M.get_all_regs()
@@ -380,14 +389,14 @@ end
 
 -- 上行读：统一处理普通点位与派生点（slave 用）
 -- 返回: value, errcode, reg
-function _M.read_up(dev_id, n_addr)
-    local reg = _M.get_reg_by_b(dev_id, n_addr)
+function _M.read_up(dev_id, reg_type, n_addr)
+    local reg = _M.get_reg_by_b(dev_id, reg_type, n_addr)
     if not reg then return nil, 0x02, nil end
     if reg.calc then
         local v, err = calc_value(dev_id, reg.calc)
         return v, err, reg
     end
-    local data, err = _M.read_by_b(dev_id, n_addr)
+    local data, err = _M.read_by_b(dev_id, reg_type, n_addr)
     return data, err, reg
 end
 
@@ -411,7 +420,7 @@ function _M.read_by_tag(dev_id, tag)
     if reg.n_addr == nil then
         return _M.read_by_a(dev_id, reg.base_s_addr)
     end
-    return _M.read_by_b(dev_id, reg.n_addr)
+    return _M.read_by_b(dev_id, reg.reg_type, reg.n_addr)
 end
 
 function _M.get_slot_by_tag(dev_id, tag)
@@ -427,7 +436,8 @@ function _M.get_slot_by_tag(dev_id, tag)
     if reg.n_addr == nil then
         return cache_a[dev_id] and cache_a[dev_id][reg.base_s_addr]
     end
-    return cache_b[dev_id] and cache_b[dev_id][reg.n_addr]
+    local by_type = cache_b[dev_id] and cache_b[dev_id][reg.reg_type]
+    return by_type and by_type[reg.n_addr]
 end
 
 -- ============================================================

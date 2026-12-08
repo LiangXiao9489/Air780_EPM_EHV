@@ -56,12 +56,29 @@ local function err_priority(code)
     return ERR_PRIORITY[code] or 1
 end
 
+-- 功能码 → 寄存器类型（上行索引按 reg_type 分区，避免同地址 DI/DO 冲突）
+local function fc_to_reg_type(fc)
+    if fc == core.FC_READ_COILS or fc == core.FC_WRITE_SINGLE_COIL
+        or fc == core.FC_WRITE_MULTIPLE_COILS then
+        return 1
+    elseif fc == core.FC_READ_DISCRETE_INPUTS then
+        return 2
+    elseif fc == core.FC_READ_HOLDING_REGISTERS
+        or fc == core.FC_WRITE_SINGLE_REGISTER
+        or fc == core.FC_WRITE_MULTIPLE_REGISTERS then
+        return 3
+    elseif fc == core.FC_READ_INPUT_REGISTERS then
+        return 4
+    end
+    return nil
+end
+
 -- ============================================================
 -- 内部：EHV 本地写（不涉及 u1，经 store 注册的 writer 落到 do_write）
 -- 返回 nil 表示成功，否则返回 Modbus 异常码
 -- ============================================================
-local function local_write_one(dev_id, n_addr, value)
-    local reg = store.get_reg_by_b(dev_id, n_addr)
+local function local_write_one(dev_id, reg_type, n_addr, value)
+    local reg = store.get_reg_by_b(dev_id, reg_type, n_addr)
     if not reg then
         return core.EXCEPTION_ILLEGAL_DATA_ADDRESS
     end
@@ -95,7 +112,7 @@ local function handle_read(req)
     for i = 0, req.qty - 1 do
         local n_addr = req.addr + i
         -- read_up 统一处理普通点位与派生点（派生点按来源 tag 计算）
-        local slot_data, slot_err, reg = store.read_up(req.n_dev, n_addr)
+        local slot_data, slot_err, reg = store.read_up(req.n_dev, fc_to_reg_type(req.fc), n_addr)
 
         if slot_data == nil and slot_err == 0x02 then
             return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
@@ -122,7 +139,7 @@ local function handle_read(req)
                 if (reg.group_offset or 0) == 0 then
                     conv_val = slot_data or 0
                 else
-                    local bv = store.read_up(reg.dev_id, reg.base_n_addr)
+                    local bv = store.read_up(reg.dev_id, reg.reg_type, reg.base_n_addr)
                     conv_val = bv or 0
                 end
                 if reg.up_scale and reg.up_scale ~= 1 then
@@ -172,7 +189,7 @@ end
 local function handle_write_single(req)
     -- EHV：本机没有 u1，写操作落到 store 注册的本地 writer
     if not is_epm then
-        local ec = local_write_one(req.n_dev, req.addr, req.value)
+        local ec = local_write_one(req.n_dev, 3, req.addr, req.value)
         if ec then
             return core.encode_exception(req.dev_id, req.fc, ec)
         end
@@ -186,7 +203,7 @@ local function handle_write_single(req)
 
     local n_addr = req.addr
 
-    local reg = store.get_reg_by_b(req.n_dev, n_addr)
+    local reg = store.get_reg_by_b(req.n_dev, 3, n_addr)
     if not reg then
         log.warn("slave", "写 非法 dev_id+n_addr=0x" .. string.format("%02X", req.dev_id)
                  .. "." .. n_addr)
@@ -267,7 +284,7 @@ local function handle_write_single_coil(req)
     -- EHV：本地写线圈
     if not is_epm then
         local coil_val = (req.value == 0xFF00) and 1 or 0
-        local ec = local_write_one(req.n_dev, req.addr, coil_val)
+        local ec = local_write_one(req.n_dev, 1, req.addr, coil_val)
         if ec then
             return core.encode_exception(req.dev_id, req.fc, ec)
         end
@@ -281,7 +298,7 @@ local function handle_write_single_coil(req)
 
     local n_addr = req.addr
 
-    local reg = store.get_reg_by_b(req.n_dev, n_addr)
+    local reg = store.get_reg_by_b(req.n_dev, 1, n_addr)
     if not reg then
         log.warn("slave", "写线圈 非法 dev_id+n_addr=0x" .. string.format("%02X", req.dev_id)
                  .. "." .. n_addr)
@@ -358,7 +375,7 @@ local function handle_write_multiple_coils(req)
     if not is_epm then
         for i = 0, req.qty - 1 do
             local v = (req.values[i + 1] and req.values[i + 1] ~= 0) and 1 or 0
-            local ec = local_write_one(req.n_dev, req.addr + i, v)
+            local ec = local_write_one(req.n_dev, 1, req.addr + i, v)
             if ec then
                 return core.encode_exception(req.dev_id, req.fc, ec)
             end
@@ -374,7 +391,7 @@ local function handle_write_multiple_coils(req)
     local regs = {}
 
     for i = 0, req.qty - 1 do
-        local reg = store.get_reg_by_b(req.n_dev, req.addr + i)
+        local reg = store.get_reg_by_b(req.n_dev, 1, req.addr + i)
         if not reg then
             first_err = core.EXCEPTION_ILLEGAL_DATA_ADDRESS
             break
@@ -465,7 +482,7 @@ local function handle_write_multiple(req)
     -- EHV：逐点位本地写寄存器
     if not is_epm then
         for i = 0, req.qty - 1 do
-            local ec = local_write_one(req.n_dev, req.addr + i, req.values[i + 1])
+            local ec = local_write_one(req.n_dev, 3, req.addr + i, req.values[i + 1])
             if ec then
                 return core.encode_exception(req.dev_id, req.fc, ec)
             end
@@ -480,7 +497,7 @@ local function handle_write_multiple(req)
     local regs = {}
     for i = 0, req.qty - 1 do
         local n_addr = req.addr + i
-        local reg = store.get_reg_by_b(req.n_dev, n_addr)
+        local reg = store.get_reg_by_b(req.n_dev, 3, n_addr)
 
         if not reg then
             log.warn("slave", "写穿透(多) 校验失败 错误码=0x02",

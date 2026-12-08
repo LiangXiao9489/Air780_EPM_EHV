@@ -144,8 +144,9 @@ EPM_TABLES[1] = {
 --   81/1168                      FC02 离散输入
 --   0/1/8                        FC05 线圈（只写命令）
 -- 上行（u2，对上位机）：四段区，每台 +100（meter_index）
---   DO 区基址 3200（03201）、DI 区基址 13200（13201）
---   AI 区基址 30000（30001）、AO 区基址 41600（41601）
+--   标准 Modbus PDU = 5 位地址 - 区基址（线圈 1 / 离散 10001 / 输入 30001 / 保持 40001）
+--   DO 5 位 03201 → PDU 3200、DI 5 位 13201 → PDU 3200（靠功能码区分）
+--   AI 5 位 30001 → PDU 0、AO 5 位 41601 → PDU 1600
 -- 5 个点“下行 1 个 int16 寄存器 → 上行 2 个 Real 寄存器”：
 --   6195/1203/6197（0.1℃）、6401/6402（整数℃）
 --   邦普侧是 int16，不是 Real，上行前需做 int16 → Real 转换。
@@ -162,7 +163,7 @@ EPM_TABLES[2] = {
         slave_dev        = {1},                   -- 邦普控制器从站地址 1
         uplink_dev       = {[1] = 1},             -- 兜底：site_cfg.up_slave_addr 未配置时使用
         -- 四段上行区基址（PDU）：实际地址 = 区基址 + (meter_index-1)*100 + n_addr
-        up_base = { ["do"] = 3200, ["di"] = 13200, ["ai"] = 30000, ["ao"] = 41600 },
+        up_base = { ["do"] = 3200, ["di"] = 3200, ["ai"] = 0, ["ao"] = 1600 },
         -- 热泵 9600/8N1：选本点表时绑定 u1 串口参数（用户显式改过则以用户为准）
         port_override = {
             u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" },
@@ -170,47 +171,49 @@ EPM_TABLES[2] = {
     },
 
     regs = {
+        -- 以下注释按 meter_index=1 计算：PDU = up_base[zone] + n_addr；
+        -- 5 位地址 = PDU + 区基址；meter_index=N 时 PDU 再整体 + (N-1)*100。
         -- ===== 机组状态（16 位状态字，按位解析交给上位机）=====
         { num = 1, tag = "unit_state", s_addr = 768, zone = "ai", n_addr = 0,
-          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组状态
+          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组状态 | 上行 PDU 0（5 位 30001）
 
         -- ===== 温度设定（下行 int16 整数℃；上行 Real，原值透传）=====
         { num = 2, tag = "cool_set_temp", s_addr = 6401,
-          reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw" }, -- 制冷控制温度
+          reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw" }, -- 制冷控制温度 | 仅采集，上行 PDU 1600（5 位 41601-41602）见 cool_set_temp_up
         { num = 3, tag = "heat_set_temp", s_addr = 6402,
-          reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw" }, -- 制热控制温度
+          reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw" }, -- 制热控制温度 | 仅采集，上行 PDU 1602（5 位 41603-41604）见 heat_set_temp_up
 
         -- ===== 温度反馈（下行 int16，0.1℃；上行 Real，原值透传）=====
         { num = 4, tag = "ambient_temp", s_addr = 6195,
-          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 环境温度
+          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 环境温度 | 仅采集，上行 PDU 1（5 位 30002-30003）见 ambient_temp_up
         { num = 5, tag = "outlet_temp", s_addr = 1203,
-          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 出水温度
+          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 出水温度 | 仅采集，上行 PDU 3（5 位 30004-30005）见 outlet_temp_up
         { num = 6, tag = "return_temp", s_addr = 6197,
-          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 回水温度
+          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 回水温度 | 仅采集，上行 PDU 5（5 位 30006-30007）见 return_temp_up
 
         -- ===== 其它单寄存器点 =====
         { num = 7, tag = "run_mode", zone = "ao", n_addr = 4,
-          reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 设定模式
+          reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 设定模式 | 上行 PDU 1604（5 位 41605）
         { num = 8, tag = "defrost_comp_count", zone = "ai", n_addr = 7,
-          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 正在除霜压机数
+          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 正在除霜压机数 | 上行 PDU 7（5 位 30008）
         { num = 9, tag = "water_flow_switch", zone = "di", n_addr = 0,
-          reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 水流开关
+          reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 水流开关 | 上行 PDU 3200（5 位 13201）
         { num = 10, tag = "total_run_time", zone = "ai", n_addr = 8,
-          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组累计运行时间(h)
+          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组累计运行时间(h) | 上行 PDU 8（5 位 30009）
         { num = 11, tag = "comm_fault", zone = "di", n_addr = 1,
-          reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 通讯故障
+          reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 通讯故障 | 上行 PDU 3201（5 位 13202）
 
         -- ===== 只写命令（rw="w"，不参与主站轮询）=====
         { num = 12, tag = "power_on_cmd", zone = "do", n_addr = 0,
-          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 启动命令
+          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 启动命令 | 上行 PDU 3200（5 位 03201）
         { num = 13, tag = "power_off_cmd", zone = "do", n_addr = 1,
-          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 停机命令
+          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 停机命令 | 上行 PDU 3201（5 位 03202）
         { num = 14, tag = "reset_cmd", zone = "do", n_addr = 2,
-          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 复位命令
+          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 复位命令 | 上行 PDU 3202（5 位 03203）
 
         -- ===== 模块设置（00#，6433）=====
         { num = 15, tag = "module_setting", zone = "ao", n_addr = 5,
-          reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 00# 模块设置
+          reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 00# 模块设置 | 上行 PDU 1605（5 位 41606）
 
         -- ===== 上行 Real 视图（下行 1 个 int16 → 上行 2 个 Real）=====
         -- 与 3/4/5 表的 p → p_forward 写法一致：源点只采集，派生点 _up 占 2 个上行寄存器。
@@ -218,23 +221,23 @@ EPM_TABLES[2] = {
         { num = 16, tag = "cool_set_temp_up", zone = "ao", n_addr = 0,
           reg_type = 3, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
           scale_factor = 1, rw = "rw",
-          calc = { from = "cool_set_temp", mode = "raw", max = 32767 } }, -- 制冷设定 → Real（可写）
+          calc = { from = "cool_set_temp", mode = "raw", max = 32767 } }, -- 制冷设定 → Real | 上行 PDU 1600（5 位 41601-41602，2 寄存器，可写）
         { num = 17, tag = "heat_set_temp_up", zone = "ao", n_addr = 2,
           reg_type = 3, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
           scale_factor = 1, rw = "rw",
-          calc = { from = "heat_set_temp", mode = "raw", max = 32767 } }, -- 制热设定 → Real（可写）
+          calc = { from = "heat_set_temp", mode = "raw", max = 32767 } }, -- 制热设定 → Real | 上行 PDU 1602（5 位 41603-41604，2 寄存器，可写）
         { num = 18, tag = "ambient_temp_up", zone = "ai", n_addr = 1,
           reg_type = 4, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
           scale_factor = 1, rw = "r",
-          calc = { from = "ambient_temp", mode = "raw", max = 32767 } }, -- 环境温度 → Real（只读）
+          calc = { from = "ambient_temp", mode = "raw", max = 32767 } }, -- 环境温度 → Real | 上行 PDU 1（5 位 30002-30003，2 寄存器，只读）
         { num = 19, tag = "outlet_temp_up", zone = "ai", n_addr = 3,
           reg_type = 4, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
           scale_factor = 1, rw = "r",
-          calc = { from = "outlet_temp", mode = "raw", max = 32767 } }, -- 出水温度 → Real（只读）
+          calc = { from = "outlet_temp", mode = "raw", max = 32767 } }, -- 出水温度 → Real | 上行 PDU 3（5 位 30004-30005，2 寄存器，只读）
         { num = 20, tag = "return_temp_up", zone = "ai", n_addr = 5,
           reg_type = 4, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
           scale_factor = 1, rw = "r",
-          calc = { from = "return_temp", mode = "raw", max = 32767 } }, -- 回水温度 → Real（只读）
+          calc = { from = "return_temp", mode = "raw", max = 32767 } }, -- 回水温度 → Real | 上行 PDU 5（5 位 30006-30007，2 寄存器，只读）
     },
 }
 
