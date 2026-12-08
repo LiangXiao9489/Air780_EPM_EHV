@@ -157,7 +157,7 @@ local function load_gateway()
     local t = read_file(CONFIG_PATH)
 
     if t == nil then
-        cfg = {}
+        cfg = { _cfg_ver = CFG_VER }
         save_to(CONFIG_PATH, cfg)
         log.info("config", "首次启动，创建空配置文件", "文件=" .. CONFIG_PATH)
         return

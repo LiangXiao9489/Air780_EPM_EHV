@@ -249,62 +249,69 @@ EPM_TABLES[3] = {
 }
 
 -- ------------------------------------------------------------
--- 4 号点表：超声波热表（标准 Modbus RTU，只读 FC04）
+-- 4 号点表：超声波热表（标准 Modbus RTU，只读 FC03）
 -- ------------------------------------------------------------
--- 独立设备：dev_id / 上位机从站地址 = 1（热表默认地址）
--- 热表寄存器全部为 FC04 输入寄存器，所以所有点位 reg_type=4、rw="r"。
+-- 现场确认用 03（保持寄存器）可读，故全部点位 reg_type=3、rw="r"。
+-- 下行从站地址固定 1；上行从站地址/寄存器基址由 /site_cfg.json 的
+--   up_slave_addr / meter_index 决定（见 config.lua）。
 --
--- 数据类型两种：
---   REAL4 = IEEE 754 单精度浮点（2 寄存器，高位在前），网关解码后存浮点数，
---           上位机可直接拿到物理量（如温度 60.5、流量 12.3）。
---   LONG  = 32 位无符号整数（2 寄存器，高位在前），累积量整数部分。
--- 累积量的整数部分（LONG）与小数部分（REAL4）分开映射，保持原汁原味，
--- 由上位机自行拼接：实际值 = LONG + 小数部分。
+-- 下行数据类型两种（原值透传，不做协议转换）：
+--   REAL4 = IEEE 754 单精度浮点（2 寄存器，高位在前）
+--   LONG  = 32 位无符号整数（2 寄存器，高位在前），累积量整数部分
+--
+-- 上行映射：上位机只要 6 个点，其余点位 n_addr 省略（仅采集，不上行）。
+--   meta.up_base = 4800（对应规划 44801）
+--   实际基址 = up_base + (meter_index - 1) * 100
+--   上位机地址(PDU)  点位
+--     基址+0         累计热量  ← heat_net  (LONG)
+--     基址+2         瞬时热量  ← heat_flow(REAL4)
+--     基址+4         累计流量  ← flow_net  (LONG)
+--     基址+6         瞬时流量  ← flow      (REAL4)
+--     基址+8         回水温度  ← temp_return(REAL4)
+--     基址+10        供水温度  ← temp_supply(REAL4)
 --
 -- 字节序：REAL4 默认按 Modbus 大端（高寄存器在前）解码。
---   若现场实测是寄存器序小端，只需在 modbus/master.lua 的 unpack_f32 调用处
---   把 big_endian 改成 false（一行），slave 的 pack_f32_to_words 同步对调即可。
 --
--- n_addr = 4000 + 寄存器地址；每个点占 2 个连续上行地址（高位在前）。
--- 热表串口 9600/8N1，meta.port_override 在选本点表时把 u1 停止位覆盖为 1。
+-- 热表串口 9600/8N1，meta.port_override 绑定 u1 的完整串口参数。
 -- ------------------------------------------------------------
 EPM_TABLES[4] = {
     meta = {
-        protocol_version = "EPM_heat_meter_1.0.0", -- 仅说明：热表点表
-        slave_dev        = {1},                   -- 热表从站地址 1
-        uplink_dev       = {[1] = 1},             -- 上位机从站地址 = 1
-        -- 热表 8N1：选本点表时把 u1 停止位覆盖为 1（不落盘）
+        protocol_version = "EPM_heat_meter_2.0.0", -- 仅说明：热表点表
+        slave_dev        = {1},                   -- 下行热表从站地址 1
+        uplink_dev       = {[1] = 1},             -- 兜底：site_cfg.up_slave_addr 未配置时使用
+        up_base          = 4800,                  -- 上行寄存器区起始（PDU）
+        -- 热表 9600/8N1：选本点表时绑定 u1 串口参数（用户显式改过则以用户为准）
         port_override    = {
-            u1 = { stopbits = 1 },
+            u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" },
         },
     },
 
     regs = {
         -- ===== 瞬时量（REAL4，2 寄存器）=====
-        { num=1,  tag="flow",          s_addr=0x01, n_addr=4001, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 瞬时流量，m³/h
-        { num=2,  tag="heat_flow",     s_addr=0x03, n_addr=4003, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 瞬时热流量，GJ/h
-        { num=3,  tag="velocity",      s_addr=0x05, n_addr=4005, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 流体速度，m/s
-        { num=4,  tag="sound_speed",   s_addr=0x07, n_addr=4007, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 测量流体声速，m/s
+        { num=1,  tag="flow",          s_addr=0x01, n_addr=6,  reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 瞬时流量 → 上位机"瞬时流量"
+        { num=2,  tag="heat_flow",     s_addr=0x03, n_addr=2,  reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 瞬时热流量 → 上位机"瞬时热量"
+        { num=3,  tag="velocity",      s_addr=0x05,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 流体速度（仅采集，不上行）
+        { num=4,  tag="sound_speed",   s_addr=0x07,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 测量流体声速（仅采集，不上行）
 
-        -- ===== 累积量：整数（LONG）+ 小数（REAL4）分开映射 =====
-        { num=5,  tag="flow_pos",          s_addr=0x09, n_addr=4009, reg_type=4, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 正累积流量（整数）
-        { num=6,  tag="flow_pos_frac",     s_addr=0x0B, n_addr=4011, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 正累积流量（小数部分）
-        { num=7,  tag="flow_neg",          s_addr=0x0D, n_addr=4013, reg_type=4, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 负累积流量（整数）
-        { num=8,  tag="flow_neg_frac",     s_addr=0x0F, n_addr=4015, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 负累积流量（小数部分）
+        -- ===== 累积量：整数（LONG）+ 小数（REAL4）分开采集 =====
+        { num=5,  tag="flow_pos",          s_addr=0x09,             reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 正累积流量（整数，仅采集）
+        { num=6,  tag="flow_pos_frac",     s_addr=0x0B,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 正累积流量（小数，仅采集）
+        { num=7,  tag="flow_neg",          s_addr=0x0D,             reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 负累积流量（整数，仅采集）
+        { num=8,  tag="flow_neg_frac",     s_addr=0x0F,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 负累积流量（小数，仅采集）
 
-        { num=9,  tag="heat_pos",          s_addr=0x11, n_addr=4017, reg_type=4, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 正累积热量（整数）
-        { num=10, tag="heat_pos_frac",     s_addr=0x13, n_addr=4019, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 正累积热量（小数部分）
-        { num=11, tag="heat_neg",          s_addr=0x15, n_addr=4021, reg_type=4, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 负累积热量（整数）
-        { num=12, tag="heat_neg_frac",     s_addr=0x17, n_addr=4023, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 负累积热量（小数部分）
+        { num=9,  tag="heat_pos",          s_addr=0x11,             reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 正累积热量（整数，仅采集）
+        { num=10, tag="heat_pos_frac",     s_addr=0x13,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 正累积热量（小数，仅采集）
+        { num=11, tag="heat_neg",          s_addr=0x15,             reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 负累积热量（整数，仅采集）
+        { num=12, tag="heat_neg_frac",     s_addr=0x17,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 负累积热量（小数，仅采集）
 
-        { num=13, tag="flow_net",          s_addr=0x19, n_addr=4025, reg_type=4, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 净累积流量（整数）
-        { num=14, tag="flow_net_frac",     s_addr=0x1B, n_addr=4027, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 净累积流量（小数部分）
-        { num=15, tag="heat_net",          s_addr=0x1D, n_addr=4029, reg_type=4, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 净累积热量（整数）
-        { num=16, tag="heat_net_frac",     s_addr=0x1F, n_addr=4031, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 净累积热量（小数部分）
+        { num=13, tag="flow_net",          s_addr=0x19, n_addr=4,  reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 净累积流量（整数）→ 上位机"累计流量"
+        { num=14, tag="flow_net_frac",     s_addr=0x1B,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 净累积流量（小数，仅采集）
+        { num=15, tag="heat_net",          s_addr=0x1D, n_addr=0,  reg_type=3, reg_count=2, data_type="u32", scale_factor=1, rw="r" }, -- 净累积热量（整数）→ 上位机"累计热量"
+        { num=16, tag="heat_net_frac",     s_addr=0x1F,             reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 净累积热量（小数，仅采集）
 
         -- ===== 温度（REAL4，2 寄存器）=====
-        { num=17, tag="temp_supply",       s_addr=0x21, n_addr=4033, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 温度1/供水温度，℃
-        { num=18, tag="temp_return",       s_addr=0x23, n_addr=4035, reg_type=4, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 温度2/回水温度，℃
+        { num=17, tag="temp_supply",       s_addr=0x21, n_addr=10, reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 温度1/供水温度 → 上位机"供水温度"
+        { num=18, tag="temp_return",       s_addr=0x23, n_addr=8,  reg_type=3, reg_count=2, data_type="f32", scale_factor=1, rw="r" }, -- 温度2/回水温度 → 上位机"回水温度"
     },
 }
 

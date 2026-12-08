@@ -112,8 +112,26 @@ function _M.init(pt)
     uplink_dev_list = {}
     local uplink_map = pt.meta.uplink_dev or {}
 
+    -- 站点身份（/site_cfg.json）：上行从站地址 + 第几台表
+    local config    = require "config"
+    local site_up   = tonumber(config.get("up_slave_addr"))
+    local meter_idx = tonumber(config.get("meter_index")) or 1
+    local zone_base = tonumber(pt.meta.up_base) or 0
+    local up_shift  = (meter_idx - 1) * 100          -- 每台步进 100
+
+    if site_up ~= nil then
+        if site_up < 1 or site_up > 247 or site_up % 1 ~= 0 then
+            log.error("store", "站点身份错误", "up_slave_addr=" .. tostring(site_up))
+            return false
+        end
+    end
+    if meter_idx < 1 or meter_idx > 32 or meter_idx % 1 ~= 0 then
+        log.error("store", "站点身份错误", "meter_index=" .. tostring(meter_idx))
+        return false
+    end
+
     for _, dev_id in ipairs(slave_dev) do
-        local up_dev = uplink_map[dev_id] or dev_id
+        local up_dev = site_up or uplink_map[dev_id] or dev_id
         if type(up_dev) ~= "number" or up_dev < 1 or up_dev > 247
             or up_dev % 1 ~= 0 then
             log.error("store", "点表错误", "dev_id=" .. dev_id,
@@ -140,6 +158,10 @@ function _M.init(pt)
         for _, tpl in ipairs(regs_tpl) do
             local reg_type = tpl.reg_type
             local count    = tpl.reg_count or 1
+            -- n_addr 为"台内偏移"，实际上行地址 = 区基址 + (meter_index-1)*100 + 偏移
+            -- n_addr 省略（nil）= 仅采集、不上行
+            local n_addr   = tpl.n_addr
+            if n_addr ~= nil then n_addr = zone_base + up_shift + n_addr end
 
             if type(count) ~= "number" or count < 1 then
                 log.error("store", "点表错误", "dev_id=" .. dev_id,
@@ -152,16 +174,16 @@ function _M.init(pt)
                 return false
             end
 
-            -- 区间不重叠校验
+            -- 区间不重叠校验（n_addr 为空表示不上行，不参与上行校验）
             for i = 0, count - 1 do
                 if cache_a[dev_id][tpl.s_addr + i] then
                     log.error("store", "点表错误", "dev_id=" .. dev_id,
                               "s_addr=" .. (tpl.s_addr + i) .. " 重复或区间重叠")
                     return false
                 end
-                if cache_b[dev_id][tpl.n_addr + i] then
+                if n_addr ~= nil and cache_b[dev_id][n_addr + i] then
                     log.error("store", "点表错误", "dev_id=" .. dev_id,
-                              "n_addr=" .. (tpl.n_addr + i) .. " 重复或区间重叠")
+                              "n_addr=" .. (n_addr + i) .. " 重复或区间重叠")
                     return false
                 end
             end
@@ -173,28 +195,30 @@ function _M.init(pt)
             end
 
             for i = 0, count - 1 do
-                local s_addr = tpl.s_addr + i
-                local n_addr = tpl.n_addr + i
+                local s_addr  = tpl.s_addr + i
+                local cur_n   = (n_addr ~= nil) and (n_addr + i) or nil
 
                 local slot = {
                     dev_id  = dev_id,
                     s_addr  = s_addr,
-                    n_addr  = n_addr,
+                    n_addr  = cur_n,
                     data    = 0xFFFF,
                     errcode = _M.ERR_UNINIT,
                     ts      = 0,
                 }
                 cache_a[dev_id][s_addr] = slot
-                cache_b[dev_id][n_addr] = slot
+                if cur_n ~= nil then
+                    cache_b[dev_id][cur_n] = slot
+                end
 
                 local full_reg = {
                     dev_id       = dev_id,
                     num          = tpl.num,
                     tag          = tpl.tag,
                     s_addr       = s_addr,
-                    n_addr       = n_addr,
+                    n_addr       = cur_n,
                     base_s_addr  = tpl.s_addr,
-                    base_n_addr  = tpl.n_addr,
+                    base_n_addr  = n_addr,
                     reg_type     = reg_type,
                     reg_count    = count,
                     group_offset = i,
@@ -204,7 +228,9 @@ function _M.init(pt)
                     ch           = tpl.ch,          -- 仅 EHV 的 DI/DO 有值
                     bits         = (i == 0) and tpl.bits or nil,
                 }
-                regs_by_b[dev_id][n_addr] = full_reg
+                if cur_n ~= nil then
+                    regs_by_b[dev_id][cur_n] = full_reg
+                end
                 expanded_regs[#expanded_regs + 1] = full_reg
 
                 if i == 0 then
@@ -217,7 +243,9 @@ function _M.init(pt)
 
     log.info("store", "初始化完成",
              "总slot数=" .. #expanded_regs,
-             "设备数=" .. #dev_list)
+             "设备数=" .. #dev_list,
+             "上行地址=" .. tostring(uplink_dev_list[1] or "-"),
+             "上行基址=" .. tostring(zone_base > 0 and (zone_base + up_shift) or "-"))
     return true
 end
 
@@ -312,12 +340,19 @@ function _M.read_by_tag(dev_id, tag)
     if not reg then
         return nil, _M.ERR_UNINIT
     end
+    -- 未映射上行的点位（n_addr=nil）直接读采集侧缓存
+    if reg.n_addr == nil then
+        return _M.read_by_a(dev_id, reg.base_s_addr)
+    end
     return _M.read_by_b(dev_id, reg.n_addr)
 end
 
 function _M.get_slot_by_tag(dev_id, tag)
     local reg = _M.get_reg_by_tag(dev_id, tag)
     if not reg then return nil end
+    if reg.n_addr == nil then
+        return cache_a[dev_id] and cache_a[dev_id][reg.base_s_addr]
+    end
     return cache_b[dev_id] and cache_b[dev_id][reg.n_addr]
 end
 
@@ -361,7 +396,8 @@ function _M.get_point_values()
 
     for _, reg in ipairs(expanded_regs) do
         if reg.group_offset == 0 then
-            local key = reg.dev_id .. ":" .. reg.base_n_addr
+            -- 去重键用 tag：n_addr 可能跨设备重复，也可能为空（仅采集点）
+            local key = reg.dev_id .. ":" .. reg.tag
             if not seen[key] then
                 seen[key] = true
 
