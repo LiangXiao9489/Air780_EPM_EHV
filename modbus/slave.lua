@@ -476,6 +476,50 @@ local function handle_write_multiple_coils(req)
 end
 
 -- ============================================================
+-- 内部：校验可写派生点（上行 2 个寄存器 Real → 源点 1 个 int16）
+-- 返回：错误码, 源点寄存器, 取整后的写入值
+-- ============================================================
+local function check_calc_write(grp)
+    local calc_reg = grp.regs[1]
+    local src_tag  = calc_reg.calc and calc_reg.calc.from
+    local src_reg  = src_tag and store.get_reg_by_tag(calc_reg.dev_id, src_tag)
+    if not src_reg or not src_reg.s_addr
+        or src_reg.reg_type ~= 3
+        or (src_reg.rw ~= "rw" and src_reg.rw ~= "w") then
+        log.warn("slave", "写穿透(多) 派生点源点不可写",
+                 "tag=" .. tostring(src_tag))
+        return core.EXCEPTION_ILLEGAL_DATA_ADDRESS
+    end
+    if calc_reg.up_type ~= "f32" then
+        log.warn("slave", "写穿透(多) 派生点仅支持 f32 写回",
+                 "tag=" .. tostring(calc_reg.tag))
+        return core.EXCEPTION_ILLEGAL_DATA_VALUE
+    end
+    if #grp.values ~= 2 then
+        log.warn("slave", "写穿透(多) 派生点必须写 2 个寄存器",
+                 "tag=" .. tostring(calc_reg.tag) .. " qty=" .. #grp.values)
+        return core.EXCEPTION_ILLEGAL_DATA_VALUE
+    end
+
+    local fv = core.unpack_f32(grp.values[1], grp.values[2], true)
+    if type(fv) ~= "number" or fv ~= fv
+        or fv == math.huge or fv == -math.huge then
+        return core.EXCEPTION_ILLEGAL_DATA_VALUE
+    end
+
+    -- 四舍五入（负值按远离 0 处理）
+    local iv
+    if fv >= 0 then iv = math.floor(fv + 0.5) else iv = math.ceil(fv - 0.5) end
+    if iv < -32768 or iv > 32767 then
+        log.warn("slave", "写穿透(多) 派生点越界",
+                 "tag=" .. tostring(calc_reg.tag) .. " value=" .. tostring(fv))
+        return core.EXCEPTION_ILLEGAL_DATA_VALUE
+    end
+
+    return nil, src_reg, iv
+end
+
+-- ============================================================
 -- 内部：处理写多个寄存器（0x10）
 -- ============================================================
 local function handle_write_multiple(req)
@@ -539,6 +583,21 @@ local function handle_write_multiple(req)
                      " 组首=" .. grp.base_n_addr .. " 覆盖首=" .. grp.regs[1].n_addr ..
                      " 覆盖数=" .. #grp.regs .. " 组大小=" .. grp.reg_count)
             return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
+        end
+    end
+
+    -- 第一遍：只校验所有组，任何一组非法则整帧不写
+    for _, grp in ipairs(groups) do
+        if grp.regs[1].calc then
+            local err, src_reg, iv = check_calc_write(grp)
+            if err then
+                log.warn("slave", "写穿透(多) 预校验失败 整帧不写 错误码=0x" ..
+                         string.format("%02X", err),
+                         "B.dev=" .. req.dev_id .. ".n_addr=" .. req.addr .. " qty=" .. req.qty)
+                return core.encode_exception(req.dev_id, req.fc, err)
+            end
+            grp.calc_src = src_reg
+            grp.calc_int = iv
         end
     end
 
