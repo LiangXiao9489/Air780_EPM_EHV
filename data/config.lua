@@ -76,7 +76,7 @@ end
 
 -- ============================================================
 -- 站点身份默认值（仅 EPM）
--- point_table_id 1=测试 2=机组 3=电表 4=热表 5=德力西
+-- point_table_id 1=测试 2=热泵 3=电表 4=热表 5=德力西
 -- up_slave_addr 对上位机的 Modbus 从站地址
 -- meter_index   第几台表，用于计算上行寄存器基址
 -- ============================================================
@@ -84,7 +84,7 @@ local SITE_DEFAULT = {}
 local SITE_KEYS    = {}
 
 if board.is_epm then
-    SITE_DEFAULT.point_table_id = 5
+    SITE_DEFAULT.point_table_id = 2
     SITE_DEFAULT.up_slave_addr  = 1
     SITE_DEFAULT.meter_index    = 1
 

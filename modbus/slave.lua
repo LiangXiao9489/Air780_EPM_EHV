@@ -65,7 +65,7 @@ local function local_write_one(dev_id, n_addr, value)
     if not reg then
         return core.EXCEPTION_ILLEGAL_DATA_ADDRESS
     end
-    if reg.rw ~= "rw" then
+    if reg.rw ~= "rw" and reg.rw ~= "w" then
         return core.EXCEPTION_ILLEGAL_FUNCTION
     end
     if (reg.reg_count or 1) > 1 then
@@ -193,7 +193,7 @@ local function handle_write_single(req)
         return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
     end
 
-    if reg.reg_type ~= 3 or reg.rw ~= "rw" then
+    if reg.reg_type ~= 3 or (reg.rw ~= "rw" and reg.rw ~= "w") then
         log.warn("slave", "写 不可写 n_addr=" .. n_addr ..
                  " reg_type=" .. reg.reg_type .. " rw=" .. reg.rw)
         return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_FUNCTION)
@@ -288,7 +288,7 @@ local function handle_write_single_coil(req)
         return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
     end
 
-    if reg.reg_type ~= 1 or reg.rw ~= "rw" then
+    if reg.reg_type ~= 1 or (reg.rw ~= "rw" and reg.rw ~= "w") then
         log.warn("slave", "写线圈 不可写 n_addr=" .. n_addr ..
                  " reg_type=" .. reg.reg_type .. " rw=" .. reg.rw)
         return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_FUNCTION)
@@ -379,7 +379,7 @@ local function handle_write_multiple_coils(req)
             first_err = core.EXCEPTION_ILLEGAL_DATA_ADDRESS
             break
         end
-        if reg.reg_type ~= 1 or reg.rw ~= "rw" then
+        if reg.reg_type ~= 1 or (reg.rw ~= "rw" and reg.rw ~= "w") then
             first_err = core.EXCEPTION_ILLEGAL_FUNCTION
             break
         end
@@ -487,7 +487,7 @@ local function handle_write_multiple(req)
                      "B.dev=" .. req.dev_id .. ".n_addr=" .. n_addr .. " 未配置")
             return core.encode_exception(req.dev_id, req.fc, core.EXCEPTION_ILLEGAL_DATA_ADDRESS)
         end
-        if reg.reg_type ~= 3 or reg.rw ~= "rw" then
+        if reg.reg_type ~= 3 or (reg.rw ~= "rw" and reg.rw ~= "w") then
             log.warn("slave", "写穿透(多) 校验失败 错误码=0x01",
                      "B.dev=" .. req.dev_id .. ".n_addr=" .. n_addr ..
                      " reg_type=" .. reg.reg_type .. " rw=" .. tostring(reg.rw))
@@ -533,7 +533,80 @@ local function handle_write_multiple(req)
     local first_err = nil
 
     for _, grp in ipairs(groups) do
-        if grp.reg_count > 1 then
+        if grp.regs[1].calc then
+            -- 可写派生点：上行 2 个寄存器(Real) → 解成数值 → 四舍五入 → 写回源点 1 个 int16 寄存器
+            local calc_reg = grp.regs[1]
+            local src_tag  = calc_reg.calc and calc_reg.calc.from
+            local src_reg  = src_tag and store.get_reg_by_tag(calc_reg.dev_id, src_tag)
+            if not src_reg or not src_reg.s_addr
+                or src_reg.reg_type ~= 3
+                or (src_reg.rw ~= "rw" and src_reg.rw ~= "w") then
+                log.warn("slave", "写穿透(多) 派生点源点不可写",
+                         "tag=" .. tostring(src_tag))
+                first_err = core.EXCEPTION_ILLEGAL_DATA_ADDRESS
+                break
+            end
+            if calc_reg.up_type ~= "f32" then
+                log.warn("slave", "写穿透(多) 派生点仅支持 f32 写回",
+                         "tag=" .. tostring(calc_reg.tag))
+                first_err = core.EXCEPTION_ILLEGAL_DATA_VALUE
+                break
+            end
+            if #grp.values ~= 2 then
+                log.warn("slave", "写穿透(多) 派生点必须写 2 个寄存器",
+                         "tag=" .. tostring(calc_reg.tag) .. " qty=" .. #grp.values)
+                first_err = core.EXCEPTION_ILLEGAL_DATA_VALUE
+                break
+            end
+
+            local fv = core.unpack_f32(grp.values[1], grp.values[2], true)
+            if type(fv) ~= "number" or fv ~= fv
+                or fv == math.huge or fv == -math.huge then
+                first_err = core.EXCEPTION_ILLEGAL_DATA_VALUE
+                break
+            end
+
+            -- 四舍五入（负值按远离 0 处理）
+            local iv
+            if fv >= 0 then iv = math.floor(fv + 0.5) else iv = math.ceil(fv - 0.5) end
+            if iv < -32768 or iv > 32767 then
+                log.warn("slave", "写穿透(多) 派生点越界",
+                         "tag=" .. tostring(calc_reg.tag) .. " value=" .. tostring(fv))
+                first_err = core.EXCEPTION_ILLEGAL_DATA_VALUE
+                break
+            end
+
+            local adu = core.encode_request({
+                dev_id = src_reg.dev_id,
+                fc     = core.FC_WRITE_SINGLE_REGISTER,
+                addr   = src_reg.s_addr,
+                value  = iv & 0xFFFF,
+            })
+            if not adu then
+                first_err = core.EXCEPTION_ILLEGAL_DATA_VALUE
+                break
+            end
+
+            uart485.u1_send(adu)
+            local resp_adu = uart485.u1_wait_response(WRITE_TIMEOUT)
+            if not resp_adu then
+                first_err = core.EXCEPTION_GATEWAY_TARGET_FAILED
+                break
+            end
+
+            local resp, err = core.decode_response(resp_adu, core.FC_WRITE_SINGLE_REGISTER)
+            if not resp then
+                first_err = core.EXCEPTION_SLAVE_DEVICE_FAILURE
+                break
+            end
+            if resp.is_exception then
+                first_err = resp.exception_code
+                break
+            end
+
+            -- 缓存存有符号值（与 master 对 i16 的处理一致）
+            store.write_by_a(src_reg.dev_id, src_reg.s_addr, iv, 0)
+        elseif grp.reg_count > 1 then
             local adu = core.encode_request({
                 dev_id = grp.regs[1].dev_id,
                 fc     = core.FC_WRITE_MULTIPLE_REGISTERS,

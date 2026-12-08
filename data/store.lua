@@ -116,8 +116,15 @@ function _M.init(pt)
     local config    = require "config"
     local site_up   = tonumber(config.get("up_slave_addr"))
     local meter_idx = tonumber(config.get("meter_index")) or 1
-    local zone_base = tonumber(pt.meta.up_base) or 0
+    local up_base_cfg = pt.meta.up_base              -- 数字（3/4/5 表）或按区表（热泵）
+    local up_base_num = tonumber(up_base_cfg)
     local up_shift  = (meter_idx - 1) * 100          -- 每台步进 100
+    local up_desc = "-"
+    if type(up_base_cfg) == "table" then
+        up_desc = "分区"
+    elseif up_base_num and up_base_num > 0 then
+        up_desc = tostring(up_base_num + up_shift)
+    end
 
     if site_up ~= nil then
         if site_up < 1 or site_up > 247 or site_up % 1 ~= 0 then
@@ -159,10 +166,22 @@ function _M.init(pt)
             local reg_type = tpl.reg_type
             local count    = tpl.reg_count or 1
             local is_calc  = tpl.calc ~= nil      -- 派生点：不对应下行寄存器，按来源 tag 计算
+            -- 区基址：数字 up_base（3/4/5 表）或按区表（热泵 tpl.zone）
+            local zone_base = up_base_num or 0
+            if type(up_base_cfg) == "table" then
+                zone_base = tonumber(up_base_cfg[tpl.zone]) or 0
+            end
             -- n_addr 为"台内偏移"，实际上行地址 = 区基址 + (meter_index-1)*100 + 偏移
             -- n_addr 省略（nil）= 仅采集、不上行
             local n_addr   = tpl.n_addr
             if n_addr ~= nil then n_addr = zone_base + up_shift + n_addr end
+
+            -- 按区 up_base 时，有上行地址的点必须声明合法 zone
+            if n_addr ~= nil and type(up_base_cfg) == "table" and not up_base_cfg[tpl.zone] then
+                log.error("store", "点表错误", "dev_id=" .. dev_id,
+                          "tag=" .. tostring(tpl.tag) .. " 缺少 zone 或 zone 非法=" .. tostring(tpl.zone))
+                return false
+            end
 
             if type(count) ~= "number" or count < 1 then
                 log.error("store", "点表错误", "dev_id=" .. dev_id,
@@ -256,7 +275,7 @@ function _M.init(pt)
              "总slot数=" .. #expanded_regs,
              "设备数=" .. #dev_list,
              "上行地址=" .. tostring(uplink_dev_list[1] or "-"),
-             "上行基址=" .. tostring(zone_base > 0 and (zone_base + up_shift) or "-"))
+             "上行基址=" .. up_desc)
     return true
 end
 
@@ -420,7 +439,7 @@ function _M.set_by_tag(dev_id, tag, val)
     if not reg then
         return false, _M.ERR_NOT_FOUND
     end
-    if reg.rw ~= "rw" then
+    if reg.rw ~= "rw" and reg.rw ~= "w" then
         return false, _M.ERR_READONLY
     end
     if (reg.reg_count or 1) > 1 then

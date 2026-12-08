@@ -41,10 +41,10 @@ local REG_TYPE_TO_FC = {
 -- 内部：把点表按 (dev_id, reg_type) 分块，连续 s_addr 合并
 -- ============================================================
 local function build_poll_blocks(all_regs)
-    -- 派生点（无 s_addr）不参与轮询，先过滤
+    -- 派生点（无 s_addr）和只写点（rw="w"）不参与轮询
     local list = {}
     for _, r in ipairs(all_regs) do
-        if r.s_addr ~= nil then list[#list + 1] = r end
+        if r.s_addr ~= nil and r.rw ~= "w" then list[#list + 1] = r end
     end
     table.sort(list, function(a, b)
         if a.dev_id ~= b.dev_id then return a.dev_id < b.dev_id end

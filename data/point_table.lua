@@ -16,11 +16,14 @@
                   EPM：从机寄存器地址，主站轮询用
                   EHV：与 n_addr 相同（100 转 100）
   n_addr        上行侧地址（"台内偏移"），实际上行地址 =
-                  meta.up_base + (site_cfg.meter_index - 1) * 100 + n_addr
+                  区基址 + (site_cfg.meter_index - 1) * 100 + n_addr
+                  区基址：meta.up_base 为数字时直接使用；
+                  meta.up_base 为表时按 tpl.zone（"do"/"di"/"ai"/"ao"）取对应基址
                   省略（nil）= 仅采集、不对上行暴露（地址读该处返回 02）
+  zone          可选，up_base 为按区表时必填："do"/"di"/"ai"/"ao"
   reg_type      1=线圈 2=离散输入 3=保持寄存器 4=输入寄存器
   reg_count     占用寄存器个数，默认 1；线圈/离散只允许 1
-  rw            "r" 只读 / "rw" 读写（reg_type=2/4 强制只读）
+  rw            "r" 只读 / "rw" 读写 / "w" 只写（不参与主站轮询；reg_type=2/4 强制只读）
   data_type     下行解析用（u16/i16/u32/i32/f32/string/bool）
   up_type       可选，上行编码类型（缺省 = data_type，即原值透传）
                   写 up_type="f32" 可把 u32 等整型点位按 REAL 输出给上位机
@@ -39,7 +42,7 @@
     240 在 Modbus 合法地址 1~247 范围内）
 
 EPM 上行站点身份（/site_cfg.json，恢复出厂保留）：
-  point_table_id   选哪套点表（1/2/3/4/5，默认 1），修改后重启生效
+  point_table_id   选哪套点表（1/2/3/4/5，默认 2），修改后重启生效
   up_slave_addr    上位机对本网关的 Modbus 从站地址（默认 1）
   meter_index      第几台表（1~32，默认 1），用于计算上行寄存器基址
   meta.uplink_dev  兜底映射（{ [下行设备号] = 上行从站地址 }），
@@ -49,12 +52,13 @@ EPM 多套点表：
   一个 EPM 可能接不同型号的从机，点表按设备型号分多份，硬编码在本文件内；
   启动时按参数 point_table_id 选择，修改后重启生效。
     point_table_id = 1  测试用点表（something1 / coilDemo …）
-    point_table_id = 2  机组点表（机组状态 / 制冷控制温度 …）
+    point_table_id = 2  热泵点表（邦普热泵 15 点，含 5 个上行 Real 派生点）
     point_table_id = 3  电表点表（西安智能电表，FC03，上行 4 点 REAL kW/kWh）
     point_table_id = 4  热表点表（超声波热表，FC03，REAL4/LONG，上行映射 6 点）
     point_table_id = 5  德力西 DTSU6606csp 导轨电表（FC03，全只读，原值透传）
   meta.protocol_version 只作说明符号，代码不读取、也不上报。
-  meta.up_base     该设备类型在上位机侧的区域起始（PDU 地址），如热表 4800。
+  meta.up_base     该设备类型在上位机侧的区域起始（PDU 地址）：
+                   数字（如热表 4800）或按区表（热泵 { do/di/ai/ao }）。
 ]]
 
 local board = require "board"
@@ -132,49 +136,105 @@ EPM_TABLES[1] = {
 }
 
 -- ------------------------------------------------------------
--- 2 号点表：邦普热泵定频机
+-- 2 号点表：邦普热泵定频机（15 点）
+-- ------------------------------------------------------------
+-- 下行（u1，对邦普控制器）：
+--   768/6195/1203/6197/782/6178  FC04 输入寄存器
+--   6400/6401/6402/6433          FC03 保持寄存器（可读写）
+--   81/1168                      FC02 离散输入
+--   0/1/8                        FC05 线圈（只写命令）
+-- 上行（u2，对上位机）：四段区，每台 +100（meter_index）
+--   DO 区基址 3200（03201）、DI 区基址 13200（13201）
+--   AI 区基址 30000（30001）、AO 区基址 41600（41601）
+-- 5 个点“下行 1 个 int16 寄存器 → 上行 2 个 Real 寄存器”：
+--   6195/1203/6197（0.1℃）、6401/6402（整数℃）
+--   邦普侧是 int16，不是 Real，上行前需做 int16 → Real 转换。
+--   下行原值不做倍率换算，上行 Real 直接写原始值（如 235 → 235.0），
+--   倍率由上位机解析（温度 ×0.1，设定 ×1）。
+--   实现方式与 3/4/5 表的 p → p_forward 一致：源点只采集，派生点 _up 占 2 个上行寄存器。
+-- 只写命令（0/1/8）rw="w"：不参与主站轮询，只接受上位机写入。
+-- 模块设置只映射 00#（6433）；每台热泵仍是自己的 00#，u2 地址靠 meter_index 偏移。
+-- 热泵 9600/8N1，meta.port_override 绑定 u1 完整串口参数。
 -- ------------------------------------------------------------
 EPM_TABLES[2] = {
     meta = {
-        protocol_version = "EPM_chiller_1.0.0",   -- 仅说明：机组点表
-        slave_dev = {1},
-        uplink_dev = {[1] = 1},   -- 下行设备 1 → 上位机从站地址 100；缺省=不变
+        protocol_version = "EPM_heat_pump_2.0.0", -- 仅说明：热泵点表
+        slave_dev        = {1},                   -- 邦普控制器从站地址 1
+        uplink_dev       = {[1] = 1},             -- 兜底：site_cfg.up_slave_addr 未配置时使用
+        -- 四段上行区基址（PDU）：实际地址 = 区基址 + (meter_index-1)*100 + n_addr
+        up_base = { ["do"] = 3200, ["di"] = 13200, ["ai"] = 30000, ["ao"] = 41600 },
+        -- 热泵 9600/8N1：选本点表时绑定 u1 串口参数（用户显式改过则以用户为准）
+        port_override = {
+            u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" },
+        },
     },
+
     regs = {
-        --机组状态，长度为 [1] 输入寄存器
-        { num = 1, tag = "机组状态", s_addr = 768, n_addr = 1000, reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r",
-          bits = {
-              { bit = 0, tag = "机组待机态" }, { bit = 1, tag = "机组正在启动中" }, { bit = 2, tag = "机组运行态" }, { bit = 3, tag = "机组正在停机中" },
-              { bit = 4, tag = "机组严重报警态" }, { bit = 8, tag = "机组预热" }, { bit = 9, tag = "机组有故障" }, { bit = 10, tag = "机组防冻" },
-          } },
-        --制冷控制温度,数据单位：℃，长度为 [1] 输入寄存器
-        { num = 2, tag = "制冷控制温度", s_addr = 6401, n_addr = 1001, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --制热控制温度, 数据单位：℃，长度为 [21] 输入寄存器
-        { num = 3, tag = "制热控制温度", s_addr = 6402, n_addr = 1003, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --环境温度, 数据单位：℃，长度为 [1] 输入寄存器
-        { num = 4, tag = "环境温度", s_addr = 6195, n_addr = 1005, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --出水温度, 数据单位：℃，长度为 [1] 输入寄存器
-        { num = 5, tag = "出水温度", s_addr = 1203, n_addr = 1007, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --回水温度, 数据单位：℃，长度为 [1] 输入寄存器
-        { num = 6, tag = "回水温度", s_addr = 6197, n_addr = 1009, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r"},
-        --设定模式, 16位无符号整型只读，长度为 [1] 输入寄存器
-        { num = 7, tag = "设定模式", s_addr = 6400, n_addr = 1011, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "r"},
-        --正在除霜压机数量, 16位无符号整型只读，长度为 [1] 输入寄存器
-        { num = 8, tag = "正在除霜压机数量", s_addr = 782, n_addr = 1012, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "r"},
-        --水流开关运行状态, 1位bool只读，长度为 [1] 离散输入
-        { num = 9, tag = "水流开关运行状态", s_addr = 81, n_addr = 1013, reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r"},
-       --机组累计运行时间, 16位无符号整型只读，长度为 [1] 输入寄存器
-        { num = 10, tag = "机组累计运行时间", s_addr = 6178, n_addr = 1014, reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "r"},
-       --通讯故障报警, 1位bool只读，长度为 [1] 离散输入
-        { num = 11, tag = "通讯故障报警", s_addr = 1168, n_addr = 1015, reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r"},
-       --开机命令, 1位bool可读可写，长度为 [1] 线圈
-        { num = 12, tag = "开机命令", s_addr = 0, n_addr = 1016, reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "rw"},
-        --停机命令, 1位bool可读可写，长度为 [1] 线圈
-        { num = 13, tag = "停机命令", s_addr = 1, n_addr = 1017, reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "rw"},
-        --复位命令, 1位bool可读可写，长度为 [1] 线圈
-        { num = 14, tag = "复位命令", s_addr = 8, n_addr = 1018, reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "rw"},
-        --模块设置, 16位整型可读写，长度为 [1] 保持寄存器
-        { num = 15, tag = "模块设置", s_addr = 6433, n_addr = 1019, reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw"},
+        -- ===== 机组状态（16 位状态字，按位解析交给上位机）=====
+        { num = 1, tag = "unit_state", s_addr = 768, zone = "ai", n_addr = 0,
+          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组状态
+
+        -- ===== 温度设定（下行 int16 整数℃；上行 Real，原值透传）=====
+        { num = 2, tag = "cool_set_temp", s_addr = 6401,
+          reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw" }, -- 制冷控制温度
+        { num = 3, tag = "heat_set_temp", s_addr = 6402,
+          reg_type = 3, reg_count = 1, data_type = "i16", scale_factor = 1, rw = "rw" }, -- 制热控制温度
+
+        -- ===== 温度反馈（下行 int16，0.1℃；上行 Real，原值透传）=====
+        { num = 4, tag = "ambient_temp", s_addr = 6195,
+          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 环境温度
+        { num = 5, tag = "outlet_temp", s_addr = 1203,
+          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 出水温度
+        { num = 6, tag = "return_temp", s_addr = 6197,
+          reg_type = 4, reg_count = 1, data_type = "i16", scale_factor = 0.1, rw = "r" }, -- 回水温度
+
+        -- ===== 其它单寄存器点 =====
+        { num = 7, tag = "run_mode", zone = "ao", n_addr = 4,
+          reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 设定模式
+        { num = 8, tag = "defrost_comp_count", zone = "ai", n_addr = 7,
+          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 正在除霜压机数
+        { num = 9, tag = "water_flow_switch", zone = "di", n_addr = 0,
+          reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 水流开关
+        { num = 10, tag = "total_run_time", zone = "ai", n_addr = 8,
+          reg_type = 4, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "r" }, -- 机组累计运行时间(h)
+        { num = 11, tag = "comm_fault", zone = "di", n_addr = 1,
+          reg_type = 2, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "r" }, -- 通讯故障
+
+        -- ===== 只写命令（rw="w"，不参与主站轮询）=====
+        { num = 12, tag = "power_on_cmd", zone = "do", n_addr = 0,
+          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 启动命令
+        { num = 13, tag = "power_off_cmd", zone = "do", n_addr = 1,
+          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 停机命令
+        { num = 14, tag = "reset_cmd", zone = "do", n_addr = 2,
+          reg_type = 1, reg_count = 1, data_type = "bool", scale_factor = 1, rw = "w" }, -- 复位命令
+
+        -- ===== 模块设置（00#，6433）=====
+        { num = 15, tag = "module_setting", zone = "ao", n_addr = 5,
+          reg_type = 3, reg_count = 1, data_type = "u16", scale_factor = 1, rw = "rw" }, -- 00# 模块设置
+
+        -- ===== 上行 Real 视图（下行 1 个 int16 → 上行 2 个 Real）=====
+        -- 与 3/4/5 表的 p → p_forward 写法一致：源点只采集，派生点 _up 占 2 个上行寄存器。
+        -- up_scale=1：网关不做倍率换算，上位机按 0.1（温度）/ 1（设定）解析。
+        { num = 16, tag = "cool_set_temp_up", zone = "ao", n_addr = 0,
+          reg_type = 3, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
+          scale_factor = 1, rw = "rw",
+          calc = { from = "cool_set_temp", mode = "raw", max = 32767 } }, -- 制冷设定 → Real（可写）
+        { num = 17, tag = "heat_set_temp_up", zone = "ao", n_addr = 2,
+          reg_type = 3, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
+          scale_factor = 1, rw = "rw",
+          calc = { from = "heat_set_temp", mode = "raw", max = 32767 } }, -- 制热设定 → Real（可写）
+        { num = 18, tag = "ambient_temp_up", zone = "ai", n_addr = 1,
+          reg_type = 4, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
+          scale_factor = 1, rw = "r",
+          calc = { from = "ambient_temp", mode = "raw", max = 32767 } }, -- 环境温度 → Real（只读）
+        { num = 19, tag = "outlet_temp_up", zone = "ai", n_addr = 3,
+          reg_type = 4, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
+          scale_factor = 1, rw = "r",
+          calc = { from = "outlet_temp", mode = "raw", max = 32767 } }, -- 出水温度 → Real（只读）
+        { num = 20, tag = "return_temp_up", zone = "ai", n_addr = 5,
+          reg_type = 4, reg_count = 2, data_type = "i16", up_type = "f32", up_scale = 1,
+          scale_factor = 1, rw = "r",
+          calc = { from = "return_temp", mode = "raw", max = 32767 } }, -- 回水温度 → Real（只读）
     },
 }
 
