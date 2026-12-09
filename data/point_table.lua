@@ -14,7 +14,7 @@
   tag           MQTT JSON key，两板唯一
   s_addr        下行侧地址（点表 A）
                   EPM：从机寄存器地址，主站轮询用
-                  EHV：与 n_addr 相同（100 转 100）
+                  EHV：仅 store 内部缓存键（本机 GPIO 由 sampler 按 ch 采样）
   n_addr        上行侧地址（"台内偏移"），实际上行地址 =
                   区基址 + (site_cfg.meter_index - 1) * 100 + n_addr
                   区基址：meta.up_base 为数字时直接使用；
@@ -506,34 +506,36 @@ EPM_TABLES[5] = {
 }
 
 -- ============================================================
--- EHV：本机 4DI + 4DO，单设备，s_addr = n_addr（100 转 100）
+-- EHV：本机 4DI + 4DO，模拟一台"循环泵"（Modbus 从站 / MQTT 设备 id 固定 240）
 -- ============================================================
+-- 协议依据：_extra/20261123能量环-...点表.xlsx
+--   「01-循环泵 (修改)」+「99-地址规划」
+--   循环泵 DI 区起址 10001（PDU 0）、DO 区起址 00001（PDU 0）；
+--   同类设备每台步进 100（meter_index，站点身份 /site_cfg.json，改后重启生效）。
+--   实际上行地址 = 区基址 + (meter_index-1)*100 + n_addr（与表 2/3/4/5 同一套逻辑）。
+--   每台只保留 3 个 DI + 1 个 DO；AI（频率反馈）/ AO（频率给定）暂不实现。
+-- 下行：s_addr 仅作 store 内部缓存键，由 sampler 按 ch 读本机 GPIO 填充，与上行地址解耦。
+-- ------------------------------------------------------------
 TABLES.EHV = {
     meta = {
-        protocol_version = "EHV_4DI4DO_1.0.0",   -- 仅说明：EHV 本机 IO 点表
+        protocol_version = "EHV_circulating_pump_1.0.0", -- 仅说明：EHV 模拟一台循环泵
         slave_dev = {240},   -- Modbus 从站地址 / MQTT 设备 id，硬编码 240
+        -- 按区上行基址（PDU）：DI 区 10001 -> PDU 0，DO 区 00001 -> PDU 0
+        up_base = { ["di"] = 0, ["do"] = 0 },
     },
 
     regs = {
         -- ===== DI：离散输入（reg_type=2，只读） =====
-        { num=1, tag="di_a", s_addr=600, n_addr=600, reg_type=2, reg_count=1,
-          data_type="bool", scale_factor=1, rw="r", ch=1 },
-        { num=2, tag="di_b", s_addr=601, n_addr=601, reg_type=2, reg_count=1,
-          data_type="bool", scale_factor=1, rw="r", ch=2 },
-        { num=3, tag="di_c", s_addr=602, n_addr=602, reg_type=2, reg_count=1,
-          data_type="bool", scale_factor=1, rw="r", ch=3 },
-        { num=4, tag="di_d", s_addr=603, n_addr=603, reg_type=2, reg_count=1,
-          data_type="bool", scale_factor=1, rw="r", ch=4 },
+        { num=1, tag="run_state_fb", zone="di", n_addr=0, s_addr=600, reg_type=2, reg_count=1,
+          data_type="bool", scale_factor=1, rw="r", ch=1 },   -- 运行反馈 | 10001+(N-1)*100
+        { num=2, tag="fault_alarm", zone="di", n_addr=1, s_addr=601, reg_type=2, reg_count=1,
+          data_type="bool", scale_factor=1, rw="r", ch=2 },   -- 故障反馈 | 10002+(N-1)*100
+        { num=3, tag="onoff_src_stat", zone="di", n_addr=2, s_addr=602, reg_type=2, reg_count=1,
+          data_type="bool", scale_factor=1, rw="r", ch=3 },   -- 就地/远控状态 | 10003+(N-1)*100
 
         -- ===== DO：线圈（reg_type=1，可读写） =====
-        { num=5, tag="do_a", s_addr=800, n_addr=800, reg_type=1, reg_count=1,
-          data_type="bool", scale_factor=1, rw="rw", ch=1 },
-        { num=6, tag="do_b", s_addr=801, n_addr=801, reg_type=1, reg_count=1,
-          data_type="bool", scale_factor=1, rw="rw", ch=2 },
-        { num=7, tag="do_c", s_addr=802, n_addr=802, reg_type=1, reg_count=1,
-          data_type="bool", scale_factor=1, rw="rw", ch=3 },
-        { num=8, tag="do_d", s_addr=803, n_addr=803, reg_type=1, reg_count=1,
-          data_type="bool", scale_factor=1, rw="rw", ch=4 },
+        { num=4, tag="onoff_cmd", zone="do", n_addr=0, s_addr=800, reg_type=1, reg_count=1,
+          data_type="bool", scale_factor=1, rw="rw", ch=1 },  -- 启停长指令（1=启动/0=停止）| 00001+(N-1)*100
     },
 }
 

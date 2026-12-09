@@ -74,8 +74,9 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "change_check_sec"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_real_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 
--- 点表编号（仅 EPM）：1=测试 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表，修改后重启生效
--- 以下三项属于"站点身份"，存 /site_cfg.json（恢复出厂保留）
+-- 站点身份，存 /site_cfg.json（恢复出厂保留），修改后重启生效
+-- EPM：点表编号 1=测试 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表 + 上行从站地址 + 第几台表
+-- EHV：从站固定 240，只暴露"第几台循环泵"（上行地址百位偏移）
 if board.is_epm then
     REG.point_table_id = { type = "number", min = 1, max = 5, requires_reboot = true }
     REG.up_slave_addr  = { type = "number", min = 1, max = 247, requires_reboot = true }
@@ -83,6 +84,9 @@ if board.is_epm then
 
     PARAM_ORDER[#PARAM_ORDER + 1] = "point_table_id"
     PARAM_ORDER[#PARAM_ORDER + 1] = "up_slave_addr"
+    PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
+elseif board.is_ehv then
+    REG.meter_index = { type = "number", min = 1, max = 32, requires_reboot = true }
     PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
 end
 

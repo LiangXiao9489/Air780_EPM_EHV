@@ -110,7 +110,7 @@ Air780_EPM_EHV/
 | u1 串口 | profile 默认 9600/8N1；2/3/4 号点表 9600/8N1，5 号德力西由 `port_override` 绑定 2400/8N1 | — |
 | report 数据源 | master 轮询填充 | sampler 填充 |
 | MQTT 设备 id | slave_dev = {1} → key="1" | 240 写死 |
-| 本地 IO | 无 | 4DI + 4DO |
+| 本地 IO | 无 | 4DI + 4DO（模拟 1 台循环泵：3DI + 1DO） |
 
 > port_override 是点表 meta 的可选字段，可写完整四参数（如 `{ u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" } }`），在 `hardware.init()` 前调用 `hardware.set_port_override()` 挂入。
 > 优先级：用户在配置文件里显式设置过 > port_override > profile 默认；点表值只在内存生效，不写 `/gateway_cfg.json`。
@@ -406,21 +406,21 @@ CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_m
 
 下行：
 ```json
-{"t":"call","d":{"240":{"ts":["di_a","di_b"],"mid":201}}}
+{"t":"call","d":{"240":{"ts":["run_state_fb","fault_alarm"],"mid":201}}}
 ```
 - `ts` 缺省或空数组 → 返回该设备**全部点位**（两板行为一致）；
 - 指定但不存在的 tag → 返回 `q:"0", v:"0"`（质量差但不破坏 callack 结构）。
 
 上行：
 ```json
-{"t":"callack","ti":"2026-11-18 14:34:48","d":{"240":{"di_a":{"q":"1","t":"1794983687","v":"1"},"di_b":{"q":"1","t":"1794983687","v":"0"},"mid":201}}}
+{"t":"callack","ti":"2026-11-18 14:34:48","d":{"240":{"run_state_fb":{"q":"1","t":"1794983687","v":"1"},"fault_alarm":{"q":"1","t":"1794983687","v":"0"},"mid":201}}}
 ```
 
 ### 5.6 设备 set（/s/${SN} → /d/${SN}）
 
 下行：
 ```json
-{"t":"set","d":{"240":{"do_a":"1","do_b":"0","mid":301}}}
+{"t":"set","d":{"240":{"onoff_cmd":"1","mid":301}}}
 ```
 上行：
 ```json
@@ -429,7 +429,7 @@ CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_m
 
 逐项独立，部分失败时：
 ```json
-{"t":"setack","d":{"240":{"r":{"fail":["di_a"],"not_found":["nope"]},"mid":301}}}
+{"t":"setack","d":{"240":{"r":{"fail":["run_state_fb"],"not_found":["nope"]},"mid":301}}}
 ```
 - 只读点（EHV 的 DI）→ 进 `fail`；
 - 不存在的 tag → 进 `not_found`；
@@ -451,7 +451,7 @@ CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_m
 
 下行：
 ```json
-{"t":"indexReal","sti":"","du":"60","iv":"5","d":{"240":{"ts":["di_a","di_b"],"mid":401}}}
+{"t":"indexReal","sti":"","du":"60","iv":"5","d":{"240":{"ts":["run_state_fb","fault_alarm"],"mid":401}}}
 ```
 - `ts` 缺省 → 该设备全部 tag；
 - `du` 必须在 `0~1800` 秒内，否则回 `indexRealAck fail:["param"]`；

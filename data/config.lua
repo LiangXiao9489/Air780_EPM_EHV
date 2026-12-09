@@ -75,10 +75,10 @@ if profile.local_sample_ms then
 end
 
 -- ============================================================
--- 站点身份默认值（仅 EPM）
--- point_table_id 1=测试 2=热泵 3=电表 4=热表 5=德力西
--- up_slave_addr 对上位机的 Modbus 从站地址
--- meter_index   第几台表，用于计算上行寄存器基址
+-- 站点身份默认值（EPM / EHV）
+-- point_table_id 1=测试 2=热泵 3=电表 4=热表 5=德力西（仅 EPM）
+-- up_slave_addr 对上位机的 Modbus 从站地址（仅 EPM；EHV 固定 240）
+-- meter_index   第几台设备，用于计算上行寄存器基址（EPM 第几台表 / EHV 第几台循环泵）
 -- ============================================================
 local SITE_DEFAULT = {}
 local SITE_KEYS    = {}
@@ -87,9 +87,12 @@ if board.is_epm then
     SITE_DEFAULT.point_table_id = 3
     SITE_DEFAULT.up_slave_addr  = 1
     SITE_DEFAULT.meter_index    = 1
-
-    for k in pairs(SITE_DEFAULT) do SITE_KEYS[k] = true end
+elseif board.is_ehv then
+    -- EHV：从站地址固定 240，只需"第几台循环泵"（上行地址按百位偏移）
+    SITE_DEFAULT.meter_index    = 1
 end
+
+for k in pairs(SITE_DEFAULT) do SITE_KEYS[k] = true end
 
 -- 内存镜像
 local cfg  = {}   -- gateway 文件内容（只含显式设置过的 key）
@@ -128,7 +131,8 @@ end
 local site_existed = false
 
 local function load_site()
-    if not board.is_epm then
+    -- 仅"站点身份"有定义的板型才建/读 site 文件（EPM / EHV）
+    if next(SITE_DEFAULT) == nil then
         scfg = {}
         return
     end
@@ -267,7 +271,7 @@ load_site()
 load_gateway()
 
 do
-    local site_desc = board.is_epm and ("站点文件=" .. SITE_PATH) or "无站点文件"
+    local site_desc = (next(SITE_DEFAULT) ~= nil) and ("站点文件=" .. SITE_PATH) or "无站点文件"
     log.info("config", "初始化完成", "文件=" .. CONFIG_PATH, site_desc, "板型=" .. board.name)
 end
 
