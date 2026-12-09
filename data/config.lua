@@ -84,7 +84,7 @@ local SITE_DEFAULT = {}
 local SITE_KEYS    = {}
 
 if board.is_epm then
-    SITE_DEFAULT.point_table_id = 2
+    SITE_DEFAULT.point_table_id = 3
     SITE_DEFAULT.up_slave_addr  = 1
     SITE_DEFAULT.meter_index    = 1
 

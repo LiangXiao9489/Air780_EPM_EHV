@@ -12,7 +12,7 @@ LuatOS 工程：EPM（D700Tm / Air780EPM）与 EHV（SW1004V-10 / Air780EHV）**
 | 模组 | Air780EPM | Air780EHV |
 | 底板 | D700Tm 系列（3 路 RS485） | SW1004V-10 系列（2 路 RS485 + 4DI + 4DO） |
 | 角色 | **协议转换网关** — 主站轮询 485 从机 + 从站应答上位机 | **Modbus 从站 + 本地 IO** — 从站应答上位机，无协议转换 |
-| 固件版本 | `VERSION = "1.0"`（main.lua，调试期固定） | 同左（共用一套固件） |
+| 工程 / 版本 | `PROJECT = "air780EpmEhvCombo_XiAn_1"`、`VERSION = "1.0001"`（main.lua） | 同左（共用一套固件） |
 | 构建 | LuatIDE 下载 EPM 固件到 EPM 板、下载 EHV 固件到 EHV 板；**打包脚本相同**，靠 `rtos.bsp()` 在运行时识别 |
 
 ### 为什么二合一
@@ -44,15 +44,16 @@ Air780_EPM_EHV/
 │
 ├── device/
 │   ├── ext_wdt.lua                外部看门狗（GPIO28）
-│   └── led_blink.lua              NET LED（GPIO27），500ms 周期
+│   ├── net_led.lua                NET LED（GPIO27），按网络状态闪灯
+│   └── reset_btn.lua              Reload 按键（GPIO30），长按恢复出厂
 │
 ├── modbus/
 │   ├── core.lua                   Modbus RTU 编解码（功能码 01/02/03/04/05/06/0F/10 + 异常码）
 │   ├── hardware.lua               动态初始化启用的端口；DIR 脚翻转与 rs485_delay 延时；set_port_override() 运行期端口覆盖
 │   ├── uart_lock.lua              u1 主站互斥锁（问答口，避免主/从同时发言）
-│   ├── master.lua                 EPM 主站轮询 task（遍历点表按轮询间隔依次下发）
+│   ├── master.lua                 EPM 主站轮询 task；连续 s_addr 合并成块，每轮结束打印点表全量快照
 │   ├── write_through.lua          485 写穿透：store.set_writer 注册项（EPM 用）
-│   └── slave.lua                  从站应答 task（两板共用，走 u2）
+│   └── slave.lua                  从站应答 task（两板共用，走 u2）；上行缓存按 reg_type 分区，FC10 写前预校验
 │
 ├── local_io/                      ← EPM 不加载本目录
 │   ├── di.lua                     4 路 DI 采集（GPIO36/37/38/16），显式返回 0/1 避免 Lua 陷阱
@@ -92,7 +93,7 @@ Air780_EPM_EHV/
 | LED | GPIO27 | GPIO27 |
 | 外部 WDT | GPIO28 | GPIO28 |
 | AD 参考 | ADC0（0~90V，scale=273300/3300） | ADC2（0~36V，scale=103300/3300） |
-| **485 u1** | **启用**（从机问答口）：EN=GPIO25，8N2，clear_rx_on_send=true，有 uart_lock | **禁用**（物理存在但不初始化，避免与 u2 抢 GPIO25） |
+| **485 u1** | **启用**（从机问答口）：EN=GPIO25，9600/8N1，clear_rx_on_send=true，有 uart_lock | **禁用**（物理存在但不初始化，避免与 u2 抢 GPIO25） |
 | **485 u2** | **启用**（从站口）：无 EN（硬件自动翻转），8N1，silent_timeout=true | **启用**（从站口）：EN=GPIO25，8N1，silent_timeout=true |
 | 485 u3 | 禁用（硬件有但不用） | 无 |
 | DI | 无 | GPIO36 / 37 / 38 / 16（DI1~DI4） |
@@ -106,7 +107,7 @@ Air780_EPM_EHV/
 | Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | `240` |
 | 采数据源 | master.lua 轮询 u1 | sampler.lua 本地 |
 | store writer | write_through | do_write |
-| u1 串口 | profile 默认 8N2；热表/电表点表通过 `port_override` 绑定 8N1 | — |
+| u1 串口 | profile 默认 9600/8N1；2/3/4 号点表 9600/8N1，5 号德力西由 `port_override` 绑定 2400/8N1 | — |
 | report 数据源 | master 轮询填充 | sampler 填充 |
 | MQTT 设备 id | slave_dev = {1} → key="1" | 240 写死 |
 | 本地 IO | 无 | 4DI + 4DO |
@@ -122,7 +123,7 @@ Air780_EPM_EHV/
 
 - 从站应答 **统一走 u2**（EPM 从站口 / EHV 唯一启用的口）；
 - EPM 主站轮询走 u1；
-- EPM u1 默认 9600/8/N/2，u2 默认 9600/8/N/1；热表点表会把 u1 绑定为 9600/8/N/1；
+- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1；
 - 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），显式改过则优先于点表值并落盘，重启生效；恢复出厂后回到点表/profile 值。
 
 ### 4.2 点表 schema
@@ -131,16 +132,18 @@ Air780_EPM_EHV/
 {
     num        = 1,                -- 点位序号（用于日志）
     tag        = "something1",     -- MQTT 上报 / 下行 set 的 tag（唯一）
-    dev        = 1,                -- 设备 id（EPM=从机号，EHV=240 写死）
-    s_addr     = 6400,             -- 下行侧地址（EPM：从机寄存器地址）
-    n_addr     = 0,                -- 上行"台内偏移"；实际上行地址 = meta.up_base + (meter_index-1)*100 + n_addr
+    s_addr     = 6400,             -- 下行侧地址（EPM：从机寄存器 PDU 地址）
+    n_addr     = 0,                -- 上行"台内偏移"；实际上行地址 = 区基址 + (meter_index-1)*100 + n_addr
                                    -- 省略（nil）= 仅采集、不对上行暴露（读该地址回 02）
+    zone       = "ao",             -- up_base 为按区表时必填："do" / "di" / "ai" / "ao"
     reg_type   = 3,                -- 1=线圈(0x)  2=离散量输入(1x)  3=保持寄存器(4x)  4=输入寄存器(3x)
-    reg_count  = 1,                -- 寄存器数量
-    rw         = "rw",              -- "r"只读 / "rw"可写
-    data_type  = "bool",           -- 下行解析："bool" / "u16" / "i16" / "u32" / "i32" / "f32" ...
+    reg_count  = 1,                -- 寄存器数量（线圈/离散只允许 1）
+    rw         = "rw",             -- "r" 只读 / "rw" 读写 / "w" 只写（不轮询，只接受上位机写）
+    data_type  = "u16",            -- 下行解析："bool" / "u16" / "i16" / "u32" / "i32" / "f32" / "string"
     up_type    = "f32",            -- 可选：上行编码类型（缺省=data_type，原值透传）
-    scale_factor = 1,              -- 缩放系数
+    up_scale   = 0.8,              -- 可选：上行倍率，仅当 up_type 存在时生效
+    scale_factor = 1,              -- 原始值 × scale_factor = 实际值（当前仅透传，不参与换算）
+    calc       = { from = "p", mode = "pos", max = 32767 },  -- 可选：派生点定义
     ch         = 4,                -- EHV 本地 IO 通道号（DI/DO 用；EPM 无意义）
 }
 ```
@@ -149,13 +152,13 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 
 | point_table_id | 点表 | meta.protocol_version | 说明 |
 | --- | --- | --- | --- |
-| 1（默认） | 测试点表 | `EPM_test_1.0.0` | something1 / coilDemo … |
-| 2 | 机组点表 | `EPM_chiller_1.0.0` | 机组状态 / 制冷控制温度 … |
+| 1 | 测试点表 | `EPM_test_1.0.0` | something1 / coilDemo …（调试用） |
+| 2 | 热泵点表 | `EPM_heat_pump_2.0.0` | 邦普热泵 15 源点 + 5 个上行 Real 派生点，四段分区 |
 | 3 | 电表点表 | `EPM_meter_2.0.0` | 西安智能电表（FC03 只读，上行 4 点 REAL kW/kWh） |
 | 4 | 热表点表 | `EPM_heat_meter_2.0.0` | 超声波热表（FC03 只读，REAL4/LONG，上行映射 6 点） |
 | 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，上行映射 4 点，含 2 个派生点） |
 
-修改 `point_table_id` 后需重启生效；该参数存放在 `/site_cfg.json`（站点身份，恢复出厂保留）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+当前固件默认 `point_table_id = 3`（西安电表）；修改 `point_table_id` 后需重启生效。该参数存放在 `/site_cfg.json`（站点身份，恢复出厂保留）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 
 ### 4.2.1 点表 meta 字段
 
@@ -165,6 +168,7 @@ meta = {
     slave_dev        = {1},              -- 下行物理从机地址列表
     uplink_dev       = {[1] = 1},        -- 兜底映射（可选）；优先取 site_cfg.up_slave_addr
     up_base          = 4800,             -- 上行寄存器区起始（PDU，可选）；缺省 0
+                                         -- 也可写按区表：{ do=3200, di=3200, ai=0, ao=1600 }
     port_override    = { u1 = {...} },   -- 运行期端口覆盖（可选，不落盘）
 }
 ```
@@ -174,14 +178,16 @@ meta = {
 | 字段 | 作用 |
 | --- | --- |
 | `n_addr` | 台内偏移；省略则不映射上行（只采集、MQTT 可见、上位机读该地址回 02） |
+| `zone` | `up_base` 为按区表时必填：`do` / `di` / `ai` / `ao`，决定用哪个区基址 |
+| `rw="w"` | 只写点：不参与主站轮询，只接受上位机写入（如热泵启动/停机/复位命令） |
 | `up_type` | 上行编码类型；缺省 = `data_type`（原值透传），写了才重新编码（如 u32→REAL） |
 | `up_scale` | 上行倍率；**仅当 `up_type` 存在时生效** |
-| `calc` | 派生点：`{ from="源tag", mode="pos"/"neg", max=上限 }`，不占采集地址，只占上行地址 |
+| `calc` | 派生点：`{ from="源tag", mode="pos"/"neg"/"raw", max=上限 }`，不占采集地址，只占上行地址 |
 
 上行地址计算：
 
 ```
-实际上行地址 = meta.up_base + (site_cfg.meter_index - 1) * 100 + reg.n_addr
+实际上行地址 = 区基址（meta.up_base 数字，或按 zone 取 meta.up_base[zone]）+ (site_cfg.meter_index - 1) * 100 + reg.n_addr
 上行从站地址 = site_cfg.up_slave_addr（缺省回落 meta.uplink_dev / dev_id）
 ```
 
@@ -189,11 +195,51 @@ meta = {
 
 | 参数 | 范围 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `point_table_id` | 1~5 | 1 | 选哪套点表 |
+| `point_table_id` | 1~5 | 3 | 选哪套点表 |
 | `up_slave_addr` | 1~247 | 1 | 上位机对本网关的从站地址 |
 | `meter_index` | 1~32 | 1 | 第几台表，每台 +100 寄存器 |
 
-### 4.2.2 电表点表（point_table_id=3）
+### 4.2.2 热泵点表（point_table_id=2）
+
+邦普热泵定频机，依据 `_extra/` 下《20261123能量环-热泵供热系统设备点位表-LWJ》的 `05-热泵主机 (修改)` 页实现：**15 个下行寄存器/台，不拆位**，按位解析交给上位机。
+
+- 下行：从机地址 1，9600/8N1（`port_override` 绑定 u1）
+- 15 个源点 + 5 个上行 Real 派生点，共 20 个 MQTT tag
+- 上行四段分区：`meta.up_base = { do=3200, di=3200, ai=0, ao=1600 }`
+- 实际上行地址 = `区基址 + (meter_index-1)*100 + n_addr`
+
+| 序号 | tag | 下行地址 | 功能码 | 上行 PDU（meter_index=1） | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `unit_state` | 768 | 04 | 0（AI 区） | 机组状态（16 位状态字） |
+| 2 | `cool_set_temp` | 6401 | 03 | 1600（AO 区，派生） | 制冷设定，int16 → Real |
+| 3 | `heat_set_temp` | 6402 | 03 | 1602（AO 区，派生） | 制热设定，int16 → Real |
+| 4 | `ambient_temp` | 6195 | 04 | 1（AI 区，派生） | 环境温度，0.1℃ → Real |
+| 5 | `outlet_temp` | 1203 | 04 | 3（AI 区，派生） | 出水温度，0.1℃ → Real |
+| 6 | `return_temp` | 6197 | 04 | 5（AI 区，派生） | 回水温度，0.1℃ → Real |
+| 7 | `run_mode` | 6400 | 03 | 1604（AO 区） | 设定模式 |
+| 8 | `defrost_comp_count` | 782 | 04 | 7（AI 区） | 正在除霜压机数 |
+| 9 | `water_flow_switch` | 81 | 02 | 3200（DI 区） | 水流开关 |
+| 10 | `total_run_time` | 6178 | 04 | 8（AI 区） | 累计运行时间(h) |
+| 11 | `comm_fault` | 1168 | 02 | 3201（DI 区） | 通讯故障 |
+| 12 | `power_on_cmd` | 0 | 05 | 3200（DO 区） | 启动命令（只写） |
+| 13 | `power_off_cmd` | 1 | 05 | 3201（DO 区） | 停机命令（只写） |
+| 14 | `reset_cmd` | 8 | 05 | 3202（DO 区） | 复位命令（只写） |
+| 15 | `module_setting` | 6433 | 03 | 1605（AO 区） | 00# 模块设置 |
+
+**派生点（下行 1 个 int16 → 上行 2 个 Real）**：`cool_set_temp_up` / `heat_set_temp_up`（AO 区 0/2，可写）、`ambient_temp_up` / `outlet_temp_up` / `return_temp_up`（AI 区 1/3/5，只读）。邦普侧不是 Real，网关按 `up_type="f32"`、`up_scale=1` 把 int16 原值转成 Real（如 235 → 235.0），倍率由上位机解析（温度 ×0.1，设定 ×1）。
+
+**双向写**：
+- 上位机写 AO 区的 `*_set_temp_up`（2 个寄存器 Real）→ 四舍五入转 int16 → FC06 写回 6401/6402；
+- 越界 / NaN / Inf → 返回异常码 03，不写；
+- 写 `*_up` 派生点必须一次写 2 个寄存器，单寄存器（FC06）返回 02。
+
+**只写命令**（`rw="w"`）：不参与主站轮询，只接受上位机 FC05/FC0F 写入。上行 DO 区 3200/3201/3202 与 DI 区 3200/3201 同 PDU，靠功能码区分（缓存按 `reg_type` 分区）。下行线圈地址 0/1/8 不连续，**不能一次 FC0F 批量写三条命令**，需逐点写。
+
+`meter_index` 每加 1，四段基址各 +100：第 2 台 AI 区 100~、AO 区 1700~、DI/DO 区 3300~。
+
+> 5 位地址 = PDU + 区基址（线圈 1 / 离散输入 10001 / 输入寄存器 30001 / 保持寄存器 40001）。例如 DO 3200 → 03201、DI 3200 → 13201、AI 0 → 30001、AO 1600 → 41601。
+
+### 4.2.3 电表点表（point_table_id=3）
 
 西安智能电表（标准 Modbus RTU，只支持 FC03 读保持寄存器，9600/8N1）：
 
@@ -231,7 +277,7 @@ meta = {
 
 **不映射** 0x25 密码、0x26 通信地址、0x29 波特率等参数区，避免误读/误写。
 
-### 4.2.3 热表点表（point_table_id=4）
+### 4.2.4 热表点表（point_table_id=4）
 
 超声波热表（标准 Modbus RTU，现场确认 FC03 可读，9600/8N1）：
 
@@ -252,13 +298,13 @@ meta = {
 
 未映射地址（如读 4812）返回异常码 02。
 
-### 4.2.4 德力西电表点表（point_table_id=5）
+### 4.2.5 德力西电表点表（point_table_id=5）
 
 DTSU6606csp 导轨电表（FC03 只读，**2400/8N1**，由 `port_override` 绑定）：
 
-- 下行：从机地址 1，共计 33 个寄存器点位（电能 4 个 u32、电压/电流/功率等）
+- 下行：从机地址 1，共计 35 个点位 / 37 个寄存器（电能 u32、电参数 0x0300~0x0316、参变量 0x0404~0x0408、最大需量 0x0600）
 - 数据类型：`u16` / `i16` / `u32`
-- 上行：只映射 4 个点，其余点位 `n_addr` 为空（仅采集，MQTT 可见）
+- 上行：只映射 4 个点（原值透传，u32 整数；×0.01 的工程倍率由上位机解析），其余点位 `n_addr` 为空（仅采集，MQTT 可见）
 - 全部点位 `rw="r"`；特殊命令 FE00/FE01 未纳入点表
 
 | 上行偏移 | 上位机地址（meter_index=1） | 点位 | 来源 |
@@ -301,6 +347,14 @@ DTSU6606csp 导轨电表（FC03 只读，**2400/8N1**，由 `port_override` 绑�
 | 0x10 | 写多寄存器 | ✅ | ✅ |
 
 异常码返回：0x01（非法功能）/ 0x02（非法地址）/ 0x04（从站故障）/ 0x08（写失败）/ 0x0B（未启用）。
+
+### 4.4 写操作规则与原子性
+
+- **写穿透**：上位机写普通可写点 → 抢占 u1 → 按点表 `s_addr` 下发给从机 → 成功后回显并更新缓存。
+- **写派生点是反向换算**：对 `up_type="f32"` 的 2 寄存器派生点（如热泵 `*_set_temp_up`），网关先整帧预校验（源点可写、必须 2 个寄存器、不能 NaN/Inf、范围 -32768~32767），再四舍五入成 int16 写回源点。
+- **FC10 原子性（数值层面）**：一条写多寄存器请求可跨多个点位组；网关在拿 u1 锁之前对**所有组**做预校验，任一组数值非法 → 整帧返回 03，一个寄存器都不写。预校验通过但总线超时/从机异常时仍可能部分写入（当前不做回滚）。
+- **FC0F 限制**：要求所有线圈可写且下行地址连续，否则返回 02；热泵三条命令地址 0/1/8 不连续，需逐点 FC05。
+- **只写点读回**：`rw="w"` 的点未参与轮询，初始缓存 `0xFFFF`（状态 0x08），上位机读该地址返回异常，属预期。
 
 ---
 
@@ -389,8 +443,8 @@ CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_m
 
 | 类型 | 触发条件 | 间隔 | 内容 |
 | --- | --- | --- | --- |
-| `real` | 对齐整分钟整点（按 `upload_interval_min`，默认 5）；受 `report_real_enable` 管控，默认关闭 | 5 分钟 | 全部点位，ti 和每个 tag 的 t 都是同一整点 |
-| `change` | DI 变化即时唤醒；或按 `change_check_sec`（默认 5s）周期比对快照；受 `report_change_enable` 管控，默认关闭 | 最多 5s（DI 变化 1s 内触发） | 只含本次变化的 tag |
+| `real` | 对齐整分钟整点（按 `upload_interval_min`，默认 5）；受 `report_real_enable` 管控，默认开启 | 5 分钟 | 全部点位，ti 和每个 tag 的 t 都是同一整点 |
+| `change` | DI 变化即时唤醒；或按 `change_check_sec`（默认 5s）周期比对快照；受 `report_change_enable` 管控，默认开启 | 最多 5s（DI 变化 1s 内触发） | 只含本次变化的 tag |
 | `realIndex` | `/scr/${SN}` 下发 `indexReal` 指令（服务器控制，不受上述开关影响） | iv 秒（指令指定） | 指定 tag 的快速上报；du 秒后自动停止 |
 
 ### 5.8 indexReal（/scr/${SN} → /dcr/${SN} + /d/${SN}）
@@ -486,12 +540,12 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 ### 7.2 流程
 
 1. 空间检查（剩余空间 ≥ 固件 / 0.9）；
-2. HTTP GET 下载到 `/air780EpmEhvCombo_upgrade.bin`（以 PROJECT 命名，避免和其它工程冲突）；
+2. HTTP GET 下载到 `/<PROJECT>_upgrade.bin`（当前为 `/air780EpmEhvCombo_XiAn_1_upgrade.bin`，避免和其它工程冲突）；
 3. 如有完整残留文件（size 一致），跳过下载直接 CRC；
 4. CRC32 校验（crypto.crc32）。失败则自动重下一次；
 5. 下载 + CRC 通过 → 先回 `otaDownloadAck success`，再回 `otaVerifyAck success`；
 6. 等 500ms 让两条 ack 发透；
-7. `fota.init()` → `fota.file(path)` → `fota.isDone()` → `fota.finish(true)` → 等 2 秒 → `rtos.reboot()`。
+7. `fota.init()` → `fota.file(path)` → `fota.isDone()` → `fota.finish(true)` → 等 100ms → `rtos.reboot()`。
 
 ### 7.3 错误分类
 
@@ -562,13 +616,13 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | --- | --- |
 | uX_baudrate | 9600 |
 | uX_databits | 8 |
-| uX_stopbits | 按 profile（EPM u1=2 / 其它=1），点表可覆盖 |
+| uX_stopbits | 1（全部端口），点表可覆盖 |
 | uX_parity | N |
 | upload_interval_min | 5 |
 | change_check_sec | 5 |
 | report_real_enable | true |
 | report_change_enable | true |
-| point_table_id | 1（仅 EPM；1=测试 2=机组 3=电表 4=热表 5=德力西） |
+| point_table_id | 3（仅 EPM；1=测试 2=热泵 3=电表 4=热表 5=德力西） |
 | up_slave_addr | 1（仅 EPM） |
 | meter_index | 1（仅 EPM） |
 | write_through_en / mqtt_do_en | true |
@@ -586,7 +640,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | 陷阱 | 现象 | 解决 |
 | --- | --- | --- |
 | `gpio.get()` 返回 0 或 1，而 Lua 中 `0 == true` | `v and 1 or 0` 永远得 1，DI 全高 | 改成显式 `(v == 0) and 0 or 1` |
-| 设备 id 是数字（点表 dev），但 JSON 对象 key 永远是字符串 | JSON `"240"` 查不到 store.regs_by_tag[240] | `norm_dev()` 把字符串 key 转回数字再查 |
+| 设备 id 是数字（`slave_dev`），但 JSON 对象 key 永远是字符串 | JSON `"240"` 查不到 store.regs_by_tag[240] | `norm_dev()` 把字符串 key 转回数字再查 |
 | real 整点对齐算好 boundary 后 NTP 校时跳变 | 把 2000 年算好的 boundary 用 2020 年时间戳上报 | 每次循环重新计算 next_boundary，且 `TIME_VALID_MIN` 把门控 |
 | CRC32 参数 0xFFFFFFFF 在 32 位 Lua 上溢出 | 转字符串 hex 手动解析，最后 `& 0xFFFFFFFF` | 按位与取低 32 位 |
 | require 扁平命名 | 打包后目录扁平化，**文件名必须全局唯一**（`up.lua` / `ack.lua` / `report.lua` / `cfg.lua` 都不允许重名） | 两个 profile 分别命名，其它文件全局唯一 |
@@ -603,14 +657,17 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 ### 开机日志关键行
 
 ```
-[main] =========== 当前模组:[RDA780EPM] 固件版本 [1.0] ===========
+[main] 工程名称: air780EpmEhvCombo_XiAn_1
+[main] 固件版本: 1.0001
+[main] 当前模组: RDA780EPM
 [board] 识别到板型 EPM bsp=RDA780EPM
-[board] 端口 u1 uartid=1 en_pin=25 启用=true
+[config] 站点配置已加载 文件=/site_cfg.json
 ...
+[master] 主站轮询启动 串口=u1 轮询间隔=5000ms
+[master] 轮询成功 dev=1 fc=0x03 addr=0 qty=37
+[master] 点表快照 ua=2200, ub=2200, uc=2200, ia=1000, ib=1000, ic=1000, in=1000, p=1234
 [mqtt.main] connect success
-[sntp] 时间同步成功 2026-11-18 14:10:00
-[main] 块8b 完成：下行协议已加载
-[main] 启动完成 sys.run()
+[sntp] 时间同步成功 2026-12-08 20:54:00
 ```
 
 ---
@@ -641,7 +698,10 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 - **派生点目前只支持"取正/负部 + 饱和"**：`calc` 的 `pos`/`neg` 用于把一个有符号量拆成两个非负上行量（德力西正/反向有功功率）。其它运算（求和、缩放）目前不支持，需要时再扩展 `calc`；
 - **EHV 的 mqtt_do_en 只拦截 MQTT 下行**：Modbus 上位机走 u2 写 DO 不受此开关影响。如需要"什么都不能写 DO"的硬锁死，需新增更狠的开关（如 `do_write_en`）放在 `do_write.lua` 入口处；
 - **上报 store 未就绪时不回 setack**：点表解析失败导致 store.init() 返回 false 时，MQTT 下行 set 会直接 return，服务器等超时无响应。现场通过开机日志判断（"store 初始化失败"）；
-- **设备数据 set 失败不写 sys_last_error**：只有网关参数写入失败才写 sys_last_error。设备数据写入失败（485 超时、tag 只读、值非法等）只体现在 setack 的 fail/not_found 数组里，服务器需在 setack 里查错。
+- **设备数据 set 失败不写 sys_last_error**：只有网关参数写入失败才写 sys_last_error。设备数据写入失败（485 超时、tag 只读、值非法等）只体现在 setack 的 fail/not_found 数组里，服务器需在 setack 里查错；
+- **FC10 原子性只覆盖“参数预校验”**：数值非法时整帧拒写；总线超时/从机异常仍可能部分写入；
+- **FC0F 不支持非连续线圈**：一次批量写要求所有线圈可写且地址连续，否则回 02；
+- **只写点不轮询**：`rw="w"` 的点初始缓存为 `0xFFFF`，上位机读回异常（0x08 状态）属预期。
 
 ---
 
@@ -654,6 +714,15 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 ---
 
 ## 15. 问题修复记录
+
+### 2026-12-08 点表重构与从站写入加固
+
+- **热泵 2 号点表**：按 `_extra` 点位表 `05-热泵主机 (修改)` 重写为 15 个源点 + 5 个上行 Real 派生点；上行改为四段分区 `{ do, di, ai, ao }`，每台 +100；修复 9 个“1 对 1”点漏写 `s_addr` 导致的上电崩溃（`store.lua: attempt to perform arithmetic on a nil value`）；`store.init` 增加 `s_addr` 缺失校验，点表错误时只打日志不崩。
+- **上行缓存按 `reg_type` 分区**：改为 `cache_b[dev_id][reg_type][n_addr]`，解决 DI 3200 与 DO 3200 同 PDU 互相覆盖的问题；slave 读写统一按功能码换算 `reg_type`。
+- **写派生点**：支持上位机对 Real 派生点（热泵 `*_set_temp_up`）反向写回 int16 源点，含 NaN/Inf/越界校验，非法返回 03。
+- **FC10 写前预校验**：多组写寄存器在拿 u1 锁前统一校验，任一组非法则整帧不写，避免“失败帧里前半段已写入”。
+- **3 号电表点表**：37 个点、FC03 只读、`up_base=6400`；电能 f32×0.8、功率派生 f32×0.08。实测下行 37 个寄存器 + PT/CT 读取正常，上行 6400/6402/6404/6406 数值正确。
+- **调试快照**：主站每轮轮询结束打印当前点表全量快照（`DEBUG_DUMP_POINTS`，每行 8 个 `tag=值`），跟随 `point_table_id` 自动切换，2/3/4/5 通用。
 
 ### 2026-11-19 串口等帧无总超时导致 u1 锁可能永久占用
 
