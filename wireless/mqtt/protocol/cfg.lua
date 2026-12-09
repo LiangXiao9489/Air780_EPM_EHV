@@ -18,6 +18,12 @@
     - local_sample_ms 仅 EHV 有
   这样不用维护两份参数表，加板型只改 profile。
 
+连接后主动上报（本版新增）：
+  MQTT 连接成功（basic.lua publish "MQTT_CONNECTED"，即 NET LED 转常亮）后，
+  主动向 /d2/${sn} 上报一次全量参数+状态，等价于服务端下发：
+    { "t":"call", "d":{ "${sn}":{ "ts":[] } } }
+  上报前等待系统时间同步，避免 t 字段出现 2000 年假时间戳。
+
 其它规则与 EPM 原工程一致：
   call —— 读参数 + 读状态（含 sys_need_reboot / sys_last_error）
   set  —— 改参数 + 落盘 + setack + change 上报 + sys_need_reboot 标记
@@ -373,5 +379,43 @@ function cfg.on_set(dev_key, body)
         end)
     end
 end
+
+-- ============================================================
+-- 对外：连接成功后主动全量上报一次网关参数
+-- 等价于服务端对 /s2/${sn} 下发 { "t":"call", "d":{ "${sn}":{ "ts":[] } } }
+-- 每次重连都会重报一次，保证平台能拿到网关最新参数
+-- ============================================================
+-- 是否已有一次"等校时后上报"的任务在等，避免重连瞬间重复起 task
+local report_pending = false
+
+-- 主动上报时固定携带的 mid（字符串），便于平台识别这类网关主动上报
+local REPORT_ALL_MID = "123456789"
+
+function cfg.report_all()
+    -- 时间已同步：直接上报（on_call 只拼 JSON + 入发送队列，耗时很短）
+    if os.time() >= TIME_VALID_MIN then
+        cfg.on_call(topics.SN, { ts = {}, mid = REPORT_ALL_MID })
+        log.info("mqtt.cfg", "MQTT 连接成功，已全量上报网关参数")
+        return
+    end
+
+    -- 时间未同步：等校时完成再报，避免 t 字段出现 2000 年假时间戳
+    if report_pending then return end
+    report_pending = true
+
+    sys.taskInit(function()
+        while os.time() < TIME_VALID_MIN do
+            sys.wait(1000)
+        end
+        report_pending = false
+        cfg.on_call(topics.SN, { ts = {}, mid = REPORT_ALL_MID })
+        log.info("mqtt.cfg", "MQTT 连接成功，已全量上报网关参数")
+    end)
+end
+
+-- MQTT 连接成功事件（basic.lua 连接成功后 publish）
+sys.subscribe("MQTT_CONNECTED", function()
+    cfg.report_all()
+end)
 
 return cfg
