@@ -8,8 +8,8 @@
 
 require "sys" 
 
-PROJECT = "air780EpmEhvCombo_XiAn_1"
-VERSION = "1.0001"
+PROJECT = "Epm_XiAn_20261209_2"
+VERSION = "1.261209.2"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
