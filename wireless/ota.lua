@@ -18,6 +18,8 @@
   - CRC 校验失败自动重下一次；
   - 下载完成后发 otaDownloadAck，校验完成后发 otaVerifyAck；
   - 两条 ack 都发完才开始 fota 写入，写入成功后删除本地升级包并立即 reboot；
+  - 开机时扫描文件系统，删除所有 *_upgrade.bin 残留（失败/断电/改名遗留下来的包），
+    避免占满空间导致后续 OTA 直接 no_space；
   - 升级期间采集/从站正常工作，不中断；
   - 但新的 OTA 指令和 sys_action（reboot/factoryReset）会被拦截。
 
@@ -53,6 +55,41 @@ local HTTP_TIMEOUT_MS = 300000
 local busy = false
 
 ota.FIRMWARE_PATH = FIRMWARE_PATH
+
+-- ============================================================
+-- 开机兜底清理：删除文件系统中所有 *_upgrade.bin 残留
+-- 升级失败（保留文件便于排查）、下载途中断电、改过 PROJECT 名等都会留下升级包，
+-- 会占满文件系统空间导致后续 OTA 在空间检查阶段直接 no_space，每次上电清一次最省心
+-- ============================================================
+local function cleanup_upgrade_files()
+    if type(io.lsdir) ~= "function" then
+        return
+    end
+
+    local ok, list = io.lsdir("/", 100, 0)
+    if not ok or type(list) ~= "table" then
+        log.info("mqtt.ota", "开机清理：读取根目录失败", tostring(list))
+        return
+    end
+
+    local n = 0
+    for _, f in ipairs(list) do
+        local name = f and f.name
+        if type(name) == "string" and name:sub(-12) == "_upgrade.bin" then
+            local ret = os.remove("/" .. name)
+            n = n + 1
+            log.info("mqtt.ota", "开机清理升级包", name, ret)
+        end
+    end
+
+    if n > 0 then
+        log.warn("mqtt.ota", "开机清理完成，共删除", n, "个升级包")
+    else
+        log.info("mqtt.ota", "开机清理：无升级包残留")
+    end
+end
+
+cleanup_upgrade_files()
 
 -- ============================================================
 -- 对外：升级中？供 down.lua 拦截 sys_action 和重复 OTA
