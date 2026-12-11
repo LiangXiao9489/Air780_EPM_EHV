@@ -112,20 +112,20 @@ local function resolve_target(pid, value)
 end
 
 -- ============================================================
--- 点位级写入（MQTT 通道用）：value 为「点语义值」，不经过视图换算
---   返回：true / nil, 异常码
+-- 预校验：点位语义值 -> 下行目标点 + 下行字（不写总线、不碰缓存）
+--   返回 target_point, out_words / nil, 异常码
 -- ============================================================
-local function do_write_semantic(pid, value)
+local function prepare_semantic(pid, value)
     -- 逆推到目标采集点
     local target_pid, target_val, terr = resolve_target(pid, value)
     if not target_pid then
-        return nil, terr or _M.EX_DEVICE_FAILURE
+        return nil, nil, terr or _M.EX_DEVICE_FAILURE
     end
 
     local tp = store_ref.get_point(target_pid)
     if tp.downlink.rw == "r" then
         warn("目标点只读", "point_id=" .. tostring(target_pid))
-        return nil, _M.EX_ILLEGAL_ADDR
+        return nil, nil, _M.EX_ILLEGAL_ADDR
     end
 
     -- 按下行类型编码
@@ -135,14 +135,19 @@ local function do_write_semantic(pid, value)
     })
     if not out_words then
         warn("下行编码失败", "point_id=" .. tostring(target_pid), "type=" .. tostring(tp.downlink.type))
-        return nil, _M.EX_DEVICE_FAILURE
+        return nil, nil, _M.EX_DEVICE_FAILURE
     end
     if overflow then
         warn("写入值越界", "point_id=" .. tostring(target_pid), "type=" .. tostring(tp.downlink.type))
-        return nil, _M.EX_ILLEGAL_VALUE
+        return nil, nil, _M.EX_ILLEGAL_VALUE
     end
+    return tp, out_words, 0
+end
 
-    -- 写总线
+-- ============================================================
+-- 提交：写总线 + 回填缓存
+-- ============================================================
+local function commit(tp, out_words)
     if not writer then
         warn("未注册下行 writer")
         return nil, _M.EX_DEVICE_FAILURE
@@ -155,11 +160,23 @@ local function do_write_semantic(pid, value)
     end
 
     -- 回填缓存（与采集路径同一入口，保证 raw/value/ts 一致）
-    local sok, serr = store_ref.write_down(target_pid, out_words, 0)
+    local sok, serr = store_ref.write_down(tp.id, out_words, 0)
     if not sok then
-        warn("写入成功但缓存回填失败", "point_id=" .. tostring(target_pid), tostring(serr))
+        warn("写入成功但缓存回填失败", "point_id=" .. tostring(tp.id), tostring(serr))
     end
     return true
+end
+
+-- ============================================================
+-- 点位级写入（MQTT 通道用）：value 为「点语义值」，不经过视图换算
+--   返回：true / nil, 异常码
+-- ============================================================
+local function do_write_semantic(pid, value)
+    local tp, out_words, perr = prepare_semantic(pid, value)
+    if not tp then
+        return nil, perr
+    end
+    return commit(tp, out_words)
 end
 
 -- ============================================================
@@ -186,44 +203,87 @@ function _M.write(up_dev, reg_type, addr, words)
         return nil, _M.EX_ILLEGAL_VALUE
     end
 
-    -- 1. 地址解析（整段覆盖一个视图）
-    local list, reason, detail = idx_ref.resolve(up_dev, reg_type, addr, #words, "w")
-    if not list then
-        warn("写入地址解析失败", "up_dev=" .. tostring(up_dev), "reg_type=" .. tostring(reg_type),
-             "addr=" .. tostring(addr), "qty=" .. #words,
-             "reason=" .. tostring(reason), tostring(detail or ""))
-        return nil, _M.EX_ILLEGAL_ADDR
+    -- 1. 按视图切段：一条请求允许跨多个视图，但每段必须完整覆盖一个视图
+    local segments = {}
+    local i, qty = 1, #words
+    while i <= qty do
+        local entry = idx_ref.lookup(up_dev, reg_type, addr + i - 1)
+        if not entry then
+            warn("写入地址未映射", "up_dev=" .. tostring(up_dev), "reg_type=" .. tostring(reg_type),
+                 "addr=" .. tostring(addr + i - 1))
+            return nil, _M.EX_ILLEGAL_ADDR
+        end
+        local view = entry.view
+        if not string.find(view.dir, "w") then
+            warn("写入命中只读视图", "point_id=" .. tostring(entry.point_id))
+            return nil, _M.EX_ILLEGAL_ADDR
+        end
+        local first = entry.member_index
+        if first ~= 0 then
+            warn("多寄存器视图未整段写入", "point_id=" .. tostring(entry.point_id),
+                 "起始字=" .. tostring(first))
+            return nil, _M.EX_ILLEGAL_ADDR
+        end
+
+        local seg = { view = view, pid = entry.point_id, words = {} }
+        while i <= qty do
+            local e = idx_ref.lookup(up_dev, reg_type, addr + i - 1)
+            if not e or e.view ~= view then break end
+            if e.member_index ~= #seg.words then
+                warn("多寄存器视图写入不连续", "point_id=" .. tostring(entry.point_id))
+                return nil, _M.EX_ILLEGAL_ADDR
+            end
+            seg.words[#seg.words + 1] = words[i]
+            i = i + 1
+        end
+        if #seg.words ~= (view.count or 1) then
+            warn("多寄存器视图未整段写入", "point_id=" .. tostring(entry.point_id),
+                 "写入字数=" .. tostring(#seg.words) .. " 需要=" .. tostring(view.count))
+            return nil, _M.EX_ILLEGAL_ADDR
+        end
+        segments[#segments + 1] = seg
     end
 
-    local entry = list[1]
-    local view = entry.view
-    local pid = entry.point_id
+    -- 2. 预校验全部段（解码 + 逆换算 + 下行编码），任意一段非法则整帧不写
+    local plans = {}
+    for _, seg in ipairs(segments) do
+        local view = seg.view
+        local v_up
+        if view.type == "bool" then
+            -- 线圈 FC05 的 ON=0xFF00 / OFF=0x0000，统一归一成 0/1
+            v_up = (seg.words[1] ~= 0) and 1 or 0
+        else
+            v_up = codec.decode(view.type, seg.words, { order = view.order })
+            if v_up == nil then
+                warn("写入值解码失败", "point_id=" .. tostring(seg.pid), "type=" .. tostring(view.type))
+                return nil, _M.EX_ILLEGAL_VALUE
+            end
+        end
 
-    -- 2. 解码上位机写入值
-    local v_up
-    if view.type == "bool" then
-        -- 线圈 FC05 的 ON=0xFF00 / OFF=0x0000，统一归一成 0/1
-        v_up = (words[1] ~= 0) and 1 or 0
-    else
-        v_up = codec.decode(view.type, words, { order = view.order })
-        if v_up == nil then
-            warn("写入值解码失败", "point_id=" .. tostring(pid), "type=" .. tostring(view.type))
-            return nil, _M.EX_ILLEGAL_VALUE
+        local conv = view.conv
+        local k = (conv and conv.k) or 1
+        local b = (conv and conv.b) or 0
+        if k == 0 then
+            warn("视图换算 k=0 不可逆", "point_id=" .. tostring(seg.pid))
+            return nil, _M.EX_DEVICE_FAILURE
+        end
+        local v_sem = (v_up - b) / k
+
+        local tp, out_words, perr = prepare_semantic(seg.pid, v_sem)
+        if not tp then
+            return nil, perr
+        end
+        plans[#plans + 1] = { tp = tp, words = out_words }
+    end
+
+    -- 3. 依次提交
+    for _, plan in ipairs(plans) do
+        local ok, code = commit(plan.tp, plan.words)
+        if not ok then
+            return nil, code
         end
     end
-
-    -- 3. 逆视图换算
-    local conv = view.conv
-    local k = (conv and conv.k) or 1
-    local b = (conv and conv.b) or 0
-    if k == 0 then
-        warn("视图换算 k=0 不可逆", "point_id=" .. tostring(pid))
-        return nil, _M.EX_DEVICE_FAILURE
-    end
-    local v_sem = (v_up - b) / k
-
-    -- 4~7. 点位级写入（逆推 + 编码 + 写总线 + 回填）
-    return do_write_semantic(pid, v_sem)
+    return true
 end
 
 return _M

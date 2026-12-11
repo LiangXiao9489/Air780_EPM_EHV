@@ -37,18 +37,20 @@ else
     local cfg = require "config"
 
     -- 3. 数据层：
-    --    已迁移到新模型的点表（3/4/...）走 runtime_v2；
-    --    其余（1/2/5）仍走旧 store（自动按编号分流，无需配置开关）
+    --    已迁移到新模型的点表（2/3/4/5）走 runtime_v2；
+    --    其余（1）仍走旧 store（自动按编号分流，无需配置开关）
     local store, pt, rt_v2, data_ok
     local cfg_pt_id = tonumber(cfg.get("point_table_id")) or 1
 
     -- 新旧点表路由：必须使用字面量 require（LuatOS 打包只登记字面量模块）
     local is_v2_table =
-        (cfg_pt_id == 3) or (cfg_pt_id == 4) or (cfg_pt_id == 5)
+        (cfg_pt_id == 2) or (cfg_pt_id == 3) or (cfg_pt_id == 4) or (cfg_pt_id == 5)
 
     if board.is_epm and is_v2_table then
         -- 新增已迁移点表时，在这里加一个 elseif 分支即可
-        if cfg_pt_id == 3 then
+        if cfg_pt_id == 2 then
+            pt = require "pt2_heat_pump"
+        elseif cfg_pt_id == 3 then
             pt = require "pt3_xian_meter"
         elseif cfg_pt_id == 4 then
             pt = require "pt4_heat_meter"
