@@ -26,7 +26,7 @@ Modbus 异常码四档（对现有 0x08 的修正）：
 
 帧级行为：一次读跨越多个地址时，任一地址失败 → 整帧异常（Modbus 读是原子的）。
 ]]
-local codec = require "codec"
+local codec = require "mb_codec"
 
 local _M = {}
 
@@ -148,26 +148,35 @@ end
 
 -- ============================================================
 -- 读入口
+--   一次读可以跨多个视图（上位机常一次读一大片连续地址），
+--   每个地址独立求值；任一地址未映射/只写/求值失败 -> 整帧异常
 --   返回：words 数组 / nil, 异常码
 -- ============================================================
 function _M.read(up_dev, reg_type, addr, qty)
     if not idx_ref or not store_ref then
         return nil, _M.EX_DEVICE_FAILURE
     end
-    local list, reason, detail = idx_ref.resolve(up_dev, reg_type, addr, qty or 1, "r")
-    if not list then
-        warn("地址解析失败", "up_dev=" .. tostring(up_dev), "reg_type=" .. tostring(reg_type),
-             "addr=" .. tostring(addr), "reason=" .. tostring(reason), tostring(detail or ""))
-        return nil, _M.EX_ILLEGAL_ADDR
-    end
+    qty = qty or 1
 
     local out = {}
-    for i = 1, #list do
-        local w, code = eval_entry(list[i])
+    for i = 0, qty - 1 do
+        local a = addr + i
+        local entry = idx_ref.lookup(up_dev, reg_type, a)
+        if not entry then
+            warn("读地址未映射", "up_dev=" .. tostring(up_dev),
+                 "reg_type=" .. tostring(reg_type), "addr=" .. a)
+            return nil, _M.EX_ILLEGAL_ADDR
+        end
+        if entry.dir == "w" then
+            warn("读命中只写视图", "point_id=" .. tostring(entry.point_id), "addr=" .. a)
+            return nil, _M.EX_ILLEGAL_ADDR
+        end
+
+        local w, code = eval_entry(entry)
         if w == nil then
             return nil, code
         end
-        out[i] = w
+        out[i + 1] = w
     end
     return out
 end

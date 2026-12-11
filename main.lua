@@ -82,11 +82,81 @@ else
 
         -- 6. 采集链路（板型相关）
         if rt_v2 then
-            -- 3 号点表：新模型已装配，采集/从站/MQTT 接线在后续步骤接入
+            -- 3 号点表：新模型装配完成，采集与从站应答已接入
+            -- （MQTT 上报告在后续步骤接入）
+            require "uart_lock"
+            local core = require "core"
+            local uart_lock = require "uart_lock"
+
+            -- 新模型写穿透：点位下行编码后的原始字 → u1 总线
+            rt_v2.set_writer(function(p, words)
+                local dl = p.downlink
+                if not dl or (dl.kind or "modbus_rtu") ~= "modbus_rtu" then
+                    return nil, 0x04
+                end
+
+                local n = #words
+                local fc, adu
+                if dl.type == "bool" then
+                    if n == 1 then
+                        fc = core.FC_WRITE_SINGLE_COIL
+                        adu = core.encode_request({
+                            dev_id = dl.dev, fc = fc, addr = dl.addr, value = words[1],
+                        })
+                    else
+                        fc = core.FC_WRITE_MULTIPLE_COILS
+                        adu = core.encode_request({
+                            dev_id = dl.dev, fc = fc, addr = dl.addr, qty = n, values = words,
+                        })
+                    end
+                else
+                    if n == 1 then
+                        fc = core.FC_WRITE_SINGLE_REGISTER
+                        adu = core.encode_request({
+                            dev_id = dl.dev, fc = fc, addr = dl.addr, value = words[1],
+                        })
+                    else
+                        fc = core.FC_WRITE_MULTIPLE_REGISTERS
+                        adu = core.encode_request({
+                            dev_id = dl.dev, fc = fc, addr = dl.addr, qty = n, values = words,
+                        })
+                    end
+                end
+                if not adu then
+                    return nil, 0x03
+                end
+
+                if not uart_lock.lock("v2_write") then
+                    log.warn("main", "写穿透 获取 u1 锁超时")
+                    return nil, 0x0B
+                end
+                hardware.u1_send(adu)
+                local resp_adu = hardware.u1_wait_response(2000)
+                uart_lock.unlock()
+
+                if not resp_adu then
+                    log.warn("main", "写穿透 超时 dev=" .. tostring(dl.dev) .. " addr=" .. tostring(dl.addr))
+                    return nil, 0x0B
+                end
+                local resp, err = core.decode_response(resp_adu, fc)
+                if not resp then
+                    log.warn("main", "写穿透 解帧失败 内部错误=0x" .. string.format("%02X", err))
+                    return nil, 0x04
+                end
+                if resp.is_exception then
+                    log.warn("main", "写穿透 从机异常 ec=0x" .. string.format("%02X", resp.exception_code))
+                    return nil, resp.exception_code
+                end
+                return true
+            end)
+
+            require "master"
+            require "slave"
+
             log.error("main", "3 号点表已切换到新模型(runtime_v2)",
                       "轮询块=" .. #rt_v2.poll_blocks(),
                       "点位=" .. #rt_v2.model.points,
-                      "等待主站/从站/MQTT 接线")
+                      "采集+从站已接入")
         elseif board.is_epm then
             -- EPM：u1 互斥锁 + 485 写穿透 + 主站轮询
             require "uart_lock"

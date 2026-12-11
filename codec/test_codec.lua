@@ -34,7 +34,7 @@ if package and package.path then
     package.path = table.concat(p, ";") .. ";" .. package.path
 end
 
-local codec = require "codec"
+local codec = require "mb_codec"
 
 local pass, fail = 0, 0
 local failures = {}

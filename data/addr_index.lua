@@ -72,6 +72,7 @@ function _M.build(model, opts)
 
     -- ---- 展开 ----
     local index = {}   -- index[up_dev][reg_type][addr] = entry
+    local dev_set = {} -- 实际用到的上行从站地址集合
     local count_total = 0
 
     for vi = 1, #model.views do
@@ -109,6 +110,7 @@ function _M.build(model, opts)
         if not is_int(up_dev) or up_dev < 1 or up_dev > 247 then
             return nil, string.format("rule10: %s up_dev 非法: %s", ctx, tostring(up_dev))
         end
+        dev_set[up_dev] = true
 
         -- 实际地址 = 区基址 + (meter_index-1)*stride + 台内偏移
         local actual = base + shift + v.addr
@@ -151,8 +153,13 @@ function _M.build(model, opts)
     end
 
     -- ---- 查询接口 ----
+    local up_devs = {}
+    for d in pairs(dev_set) do up_devs[#up_devs + 1] = d end
+    table.sort(up_devs)
+
     local idx = {
         index = index,
+        up_devs = up_devs,
         meter_index = meter_index,
         default_up_dev = default_up_dev,
         stride = stride,

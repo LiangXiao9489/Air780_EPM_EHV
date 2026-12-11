@@ -26,7 +26,7 @@
   * 不读 config、不碰硬件、不依赖 log：站点参数与策略实现均由调用方注入
 ]]
 
-local codec = require "codec"
+local codec = require "mb_codec"
 
 local _M = {}
 

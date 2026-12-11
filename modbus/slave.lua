@@ -23,6 +23,7 @@ local board   = require "board"
 local uart485 = require "hardware"
 local core    = require "core"
 local store   = require "store"
+local rt      = require "runtime_v2"
 
 -- 仅 EPM 有 u1 主站链路；EHV 不加载 u1 锁
 local is_epm    = board.is_epm
@@ -38,7 +39,12 @@ local WRITE_TIMEOUT     = 2000    -- 写穿透：单次 0x06 / 0x05 等从机的
 -- 从站地址白名单：点表 slave_dev 经 uplink_dev 映射后的上行地址 + 广播 0x00
 -- ============================================================
 local accepted_dev = {}
-local uplink_dev_list = store.get_uplink_devs()
+local uplink_dev_list
+if rt.ready then
+    uplink_dev_list = rt.up_devs()
+else
+    uplink_dev_list = store.get_uplink_devs() or {}
+end
 for _, d in ipairs(uplink_dev_list) do
     accepted_dev[d] = true
 end
@@ -102,9 +108,44 @@ local function local_write_one(dev_id, reg_type, n_addr, value)
 end
 
 -- ============================================================
+-- 内部：新模型写入口（uplink_write 统一管线，失败回真实异常码）
+-- ============================================================
+local function v2_write(req, reg_type, addr, words, echo)
+    local ok, code = rt.write(req.dev_id, reg_type, addr, words)
+    if not ok then
+        log.warn("slave", "写失败(新模型)",
+                 "fc=0x" .. string.format("%02X", req.fc),
+                 "addr=" .. addr, "qty=" .. #words,
+                 "错误码=0x" .. string.format("%02X", code or 0x04))
+        return core.encode_exception(req.dev_id, req.fc, code or core.EXCEPTION_SLAVE_DEVICE_FAILURE)
+    end
+    log.info("slave", "写成功(新模型)",
+             "fc=0x" .. string.format("%02X", req.fc),
+             "addr=" .. addr, "qty=" .. #words)
+    return core.encode_response(echo)
+end
+
+-- ============================================================
 -- 内部：处理读请求（0x01/0x02/0x03/0x04）
 -- ============================================================
 local function handle_read(req)
+    -- 新模型：地址索引 + 视图投影，异常码由管线给出（0x02/0x06/0x0B/0x04）
+    if rt.ready then
+        local words, code = rt.read(req.dev_id, fc_to_reg_type(req.fc), req.addr, req.qty)
+        if not words then
+            log.warn("slave", "读失败(新模型)",
+                     "fc=0x" .. string.format("%02X", req.fc),
+                     "addr=" .. req.addr, "qty=" .. req.qty,
+                     "错误码=0x" .. string.format("%02X", code or 0x04))
+            return core.encode_exception(req.dev_id, req.fc, code or core.EXCEPTION_SLAVE_DEVICE_FAILURE)
+        end
+        return core.encode_response({
+            dev_id = req.dev_id,
+            fc     = req.fc,
+            data   = words,
+        })
+    end
+
     local values = {}
     local first_err = nil
     local first_err_prio = 0
@@ -187,6 +228,13 @@ end
 -- 内部：处理写单个寄存器（0x06）
 -- ============================================================
 local function handle_write_single(req)
+    -- 新模型：单寄存器写（视图可写性、越界、逆换算全部由管线校验）
+    if rt.ready then
+        return v2_write(req, 3, req.addr, { req.value }, {
+            dev_id = req.dev_id, fc = req.fc, addr = req.addr, value = req.value,
+        })
+    end
+
     -- EHV：本机没有 u1，写操作落到 store 注册的本地 writer
     if not is_epm then
         local ec = local_write_one(req.n_dev, 3, req.addr, req.value)
@@ -281,6 +329,13 @@ end
 -- 内部：处理写单个线圈（0x05）
 -- ============================================================
 local function handle_write_single_coil(req)
+    -- 新模型：单线圈写（0xFF00 → 1，其余 → 0）
+    if rt.ready then
+        return v2_write(req, 1, req.addr, { (req.value == 0xFF00) and 1 or 0 }, {
+            dev_id = req.dev_id, fc = req.fc, addr = req.addr, value = req.value,
+        })
+    end
+
     -- EHV：本地写线圈
     if not is_epm then
         local coil_val = (req.value == 0xFF00) and 1 or 0
@@ -371,6 +426,17 @@ end
 -- 内部：处理写多个线圈（0x0F）
 -- ============================================================
 local function handle_write_multiple_coils(req)
+    -- 新模型：多线圈写（逐位归一后交给统一管线）
+    if rt.ready then
+        local words = {}
+        for i = 1, req.qty do
+            words[i] = (req.values[i] and req.values[i] ~= 0) and 1 or 0
+        end
+        return v2_write(req, 1, req.addr, words, {
+            dev_id = req.dev_id, fc = req.fc, addr = req.addr, qty = req.qty,
+        })
+    end
+
     -- EHV：逐点位本地写线圈
     if not is_epm then
         for i = 0, req.qty - 1 do
@@ -523,6 +589,13 @@ end
 -- 内部：处理写多个寄存器（0x10）
 -- ============================================================
 local function handle_write_multiple(req)
+    -- 新模型：多寄存器写（整帧预校验由管线保证，失败整帧不写）
+    if rt.ready then
+        return v2_write(req, 3, req.addr, req.values, {
+            dev_id = req.dev_id, fc = req.fc, addr = req.addr, qty = req.qty,
+        })
+    end
+
     -- EHV：逐点位本地写寄存器
     if not is_epm then
         for i = 0, req.qty - 1 do
@@ -778,8 +851,10 @@ end
 sys.taskInit(function()
     sys.wait(3000)
 
-    while store.get_all_regs() == nil or #store.get_all_regs() == 0 do
-        sys.wait(500)
+    if not rt.ready then
+        while store.get_all_regs() == nil or #store.get_all_regs() == 0 do
+            sys.wait(500)
+        end
     end
 
     local accepted_str = {}
@@ -808,8 +883,10 @@ sys.taskInit(function()
         end
 
         -- 上行地址 → 下行设备号：store 内部统一按下行设备号寻址
-        -- 广播 0x00 不做映射，保持原有行为
-        req.n_dev = store.get_down_dev(req.dev_id) or req.dev_id
+        -- 广播 0x00 不做映射，保持原有行为；新模型直接以 up_dev 为索引键，无需翻译
+        if not rt.ready then
+            req.n_dev = store.get_down_dev(req.dev_id) or req.dev_id
+        end
 
         local resp
         if req.fc == core.FC_READ_COILS

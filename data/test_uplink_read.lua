@@ -291,7 +291,7 @@ do
     check("read write-only view -> 0x02", w == nil and code == 0x02, "code=" .. tostring(code))
 end
 
--- 跨视图一次读 -> 0x02
+-- 跨视图一次读 -> 允许（上位机常一次读一大片连续地址，各地址独立求值）
 do
     local raw = {
         meta = { up_base = 6400 },
@@ -303,8 +303,11 @@ do
         },
     }
     setup(raw)
+    point_store.write_down("a", { 111 }, 0)
+    point_store.write_down("b", { 222 }, 0)
     local w, code = uplink_read.read(1, 3, 6400, 2)
-    check("read spanning two views -> 0x02", w == nil and code == 0x02, "code=" .. tostring(code))
+    check("read spanning two views -> ok", w ~= nil and w[1] == 111 and w[2] == 222,
+          "code=" .. tostring(code))
 end
 
 -- 策略未注入 -> 0x04

@@ -33,6 +33,22 @@ function _M.is_invertible(name)
 end
 
 -- 策略实现按需加载（未引用的策略文件不会被 require，控制固件体积）
+-- 注意：必须写字面量 require，不能用 pcall(require, name) 动态拼接，
+--       否则打包工具无法识别依赖，设备上会出现「策略未注入」。
+local LOADERS = {
+    pos_neg = function()
+        local ok, mod = pcall(require, "pos_neg")
+        if not ok or type(mod) ~= "table" then
+            if log and log.error then
+                log.error("strategy_registry", "策略文件加载失败", "pos_neg", tostring(mod))
+            end
+            return nil
+        end
+        return mod
+    end,
+    -- 新增策略时在此加一行 loader
+}
+
 local impls = {}
 
 function _M.impl(name)
@@ -40,12 +56,13 @@ function _M.impl(name)
     if cached ~= nil then
         return cached or nil
     end
-    if not _M.list[name] then
+    local loader = LOADERS[name]
+    if not loader then
         impls[name] = false
         return nil
     end
-    local ok, mod = pcall(require, name)
-    impls[name] = (ok and type(mod) == "table") and mod or false
+    local mod = loader()
+    impls[name] = mod or false
     return impls[name] or nil
 end
 

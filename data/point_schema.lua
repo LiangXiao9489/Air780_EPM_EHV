@@ -28,7 +28,7 @@ up_slave_addr 等在 step3 地址展开时才介入）。任一规则不过 → 
   rule13 downlink.rw 与 view.dir 一致：下行只读点不允许出现在 dir 含 w 的视图
   rule14 若显式声明 count，必须与 type 推导出的一致（v1 推荐不写）
 ]]
-local codec = require "codec"
+local codec = require "mb_codec"
 
 local _M = {}
 

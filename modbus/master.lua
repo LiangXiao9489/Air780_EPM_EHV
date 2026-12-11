@@ -20,6 +20,24 @@ local uart485   = require "hardware"
 local core      = require "core"
 local store     = require "store"
 local uart_lock = require "uart_lock"
+-- 新模型运行时：表 3 等新格式点表时由 main 完成装配，此处按 ready 自动切换
+local rt        = require "runtime_v2"
+
+-- 统一轮询块的字段（兼容旧 {dev_id,start_addr,regs} 与新 {dev,start,points}）
+local function blk_dev(b)   return b.dev_id or b.dev end
+local function blk_start(b) return b.start_addr or b.start end
+local function blk_qty(b)   return b.qty or #b.regs end
+
+-- 采集失败：把错误码写到该块覆盖的全部点位
+local function fail_block(block, code)
+    if rt.ready then
+        rt.on_poll(block, nil, code)
+    else
+        for _, r in ipairs(block.regs) do
+            store.write_by_a(r.dev_id, r.s_addr, 0xFFFF, code)
+        end
+    end
+end
 
 -- ============================================================
 -- 配置
@@ -89,27 +107,29 @@ end
 -- 内部：轮询单个块（一次请求读一段连续寄存器）
 -- ============================================================
 local function poll_block(block)
-    local qty = #block.regs
+    local qty = blk_qty(block)
+    local dev_id = blk_dev(block)
+    local start_addr = blk_start(block)
     local qty_limit = core.is_bit_fc(block.fc) and core.MAX_READ_BITS or core.MAX_READ_REGS
     if qty < 1 or qty > qty_limit then
-        log.warn("master", "qty 越界，跳过 dev=" .. block.dev_id)
+        log.warn("master", "qty 越界，跳过 dev=" .. dev_id)
         return false
     end
 
     local adu = core.encode_request({
-        dev_id = block.dev_id,
+        dev_id = dev_id,
         fc     = block.fc,
-        addr   = block.start_addr,
+        addr   = start_addr,
         qty    = qty,
     })
     if not adu then
-        log.warn("master", "encode_request 失败 dev=" .. block.dev_id)
+        log.warn("master", "encode_request 失败 dev=" .. dev_id)
         return false
     end
 
     -- 获取 u1 互斥锁（写穿透可能正在用 u1，等它用完）
     if not uart_lock.lock("master_poll") then
-        log.warn("master", "获取 u1 锁超时，跳过 dev=" .. block.dev_id)
+        log.warn("master", "获取 u1 锁超时，跳过 dev=" .. dev_id)
         return false
     end
 
@@ -118,32 +138,35 @@ local function poll_block(block)
     uart_lock.unlock()
 
     if not resp_adu then
-        log.warn("master", "无响应 dev=" .. block.dev_id .. " fc=" .. block.fc,
+        log.warn("master", "无响应 dev=" .. dev_id .. " fc=" .. block.fc,
                  "qty=" .. qty)
-        for _, r in ipairs(block.regs) do
-            store.write_by_a(r.dev_id, r.s_addr, 0xFFFF, core.EXCEPTION_GATEWAY_TARGET_FAILED)
-        end
+        fail_block(block, core.EXCEPTION_GATEWAY_TARGET_FAILED)
         return false
     end
 
     local resp, err = core.decode_response(resp_adu, block.fc)
     if not resp then
-        log.warn("master", "decode_response 失败 dev=" .. block.dev_id,
+        log.warn("master", "decode_response 失败 dev=" .. dev_id,
                  "内部错误码=0x" .. string.format("%02X", err))
-        for _, r in ipairs(block.regs) do
-            store.write_by_a(r.dev_id, r.s_addr, 0xFFFF, core.EXCEPTION_SLAVE_DEVICE_FAILURE)
-        end
+        fail_block(block, core.EXCEPTION_SLAVE_DEVICE_FAILURE)
         return false
     end
 
     if resp.is_exception then
-        log.warn("master", "异常响应 dev=" .. block.dev_id,
+        log.warn("master", "异常响应 dev=" .. dev_id,
                  "fc=0x" .. string.format("%02X", block.fc),
                  "异常码=0x" .. string.format("%02X", resp.exception_code))
-        for _, r in ipairs(block.regs) do
-            store.write_by_a(r.dev_id, r.s_addr, 0xFFFF, resp.exception_code)
-        end
+        fail_block(block, resp.exception_code)
         return false
+    end
+
+    -- 新模型：整块应答交给采集调度，按点位偏移拆字 + 解码
+    if rt.ready then
+        rt.on_poll(block, resp.values, 0)
+        log.info("master", "轮询成功", "dev=" .. dev_id,
+                 "fc=0x" .. string.format("%02X", block.fc),
+                 "addr=" .. start_addr, "qty=" .. qty, "模型=v2")
+        return true
     end
 
     -- 写回缓存：按 reg_count 决定写 1 个还是组合写
@@ -211,9 +234,16 @@ local DEBUG_DUMP_PER_LINE = 8      -- 每行打印多少个 tag
 
 local function dump_point_snapshot()
     local items = {}
-    for _, p in ipairs(store.get_point_values()) do
-        local v = p.values and p.values[1]
-        items[#items + 1] = tostring(p.tag) .. "=" .. tostring(v)
+    if rt.ready then
+        for _, pid in ipairs(rt.point_ids()) do
+            local v = rt.get(pid)
+            items[#items + 1] = tostring(pid) .. "=" .. tostring(v)
+        end
+    else
+        for _, p in ipairs(store.get_point_values()) do
+            local v = p.values and p.values[1]
+            items[#items + 1] = tostring(p.tag) .. "=" .. tostring(v)
+        end
     end
     if #items == 0 then
         log.info("master", "点表快照", "(空)")
@@ -243,8 +273,12 @@ sys.taskInit(function()
     while true do
         round = round + 1
 
-        local all_regs = store.get_all_regs()
-        local blocks = build_poll_blocks(all_regs)
+        local blocks
+        if rt.ready then
+            blocks = rt.poll_blocks()
+        else
+            blocks = build_poll_blocks(store.get_all_regs())
+        end
 
         log.info("master", "第 " .. round .. " 轮开始", "块数=" .. #blocks)
 

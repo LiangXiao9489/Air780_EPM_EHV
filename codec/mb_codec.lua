@@ -1,9 +1,12 @@
 --[[
-@module  codec
+@module  mb_codec
 @summary 类型编解码器：寄存器字数组 <-> Lua number（纯函数，无任何外部依赖）
 @version 1.0
 @date    2026.12.10
 @usage
+命名说明：不能叫 codec —— LuatOS 核心库已有全局 codec（编码转换），
+         同名会导致 require "codec" 拿到核心库而非本文件。故前缀 mb_（modbus）。
+
 本模块是协议转换网关「值变换管线」的最底层，只做两件事：
   decode(type, words, opts) -> number          寄存器字数组  -> Lua 数值（语义值的原始形态）
   encode(type, value, opts)  -> words, overflow Lua 数值      -> 寄存器字数组
@@ -156,7 +159,6 @@ local function f32_to_bytes(v)
     if v == math.huge then return { 0x7F, 0x80, 0x00, 0x00 } end
     if v == -math.huge then return { 0xFF, 0x80, 0x00, 0x00 } end
     if v == 0 then
-        local _, _, e = string.find(tostring(v), "[eE]([-+]?%d+)")
         -- 0 / -0：通过 1/v 区分
         if (1 / v) < 0 then return { 0x80, 0x00, 0x00, 0x00 } end
         return { 0x00, 0x00, 0x00, 0x00 }

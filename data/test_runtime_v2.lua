@@ -17,7 +17,7 @@ if package and package.path then
 end
 if not log then log = { info = function() end, warn = function() end } end
 
-local codec = require "codec"
+local codec = require "mb_codec"
 local rt = require "runtime_v2"
 local PT3 = require "pt3_xian_meter"
 

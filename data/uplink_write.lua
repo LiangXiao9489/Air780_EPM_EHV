@@ -26,7 +26,7 @@
   * resolve 保证一次写只落在一个视图上，跨视图 -> 0x02；
   * 任一预校验失败（类型/换算/范围）都不会调用 writer，缓存不变。
 ]]
-local codec = require "codec"
+local codec = require "mb_codec"
 
 local _M = {}
 

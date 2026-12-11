@@ -82,6 +82,22 @@ function _M.init(pt, opts)
 
     local impls = registry.build_impls()
 
+    -- 启动期暴露「点表引用了但实现没加载」的策略，避免运行期才发现
+    if log and log.error then
+        local missing, seen = {}, {}
+        for i = 1, #model.points do
+            local s = model.points[i].strategy
+            if s and not impls[s] and not seen[s] then
+                seen[s] = true
+                missing[#missing + 1] = s
+            end
+        end
+        if #missing > 0 then
+            log.error("runtime_v2", "策略实现缺失，相关派生点将为 nil",
+                      table.concat(missing, ","))
+        end
+    end
+
     local ok, serr = point_store.init(model, {
         strategies = impls,
         clock      = opts.clock or os.time,
@@ -130,6 +146,12 @@ end
 
 function _M.set_writer(fn)
     return uplink_write.set_writer(fn)
+end
+
+-- 本点表实际使用的上行从站地址（从站白名单用）
+function _M.up_devs()
+    if _M.index and _M.index.up_devs then return _M.index.up_devs end
+    return {}
 end
 
 -- ============================================================

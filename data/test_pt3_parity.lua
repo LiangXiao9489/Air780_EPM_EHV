@@ -23,7 +23,7 @@ if not log then
     log = { info = function() end, warn = function() end, error = function() end }
 end
 
-local codec = require "codec"
+local codec = require "mb_codec"
 local schema = require "point_schema"
 local addr_index = require "addr_index"
 local point_store = require "point_store"
