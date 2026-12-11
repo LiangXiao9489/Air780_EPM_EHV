@@ -42,23 +42,31 @@ else
     local store, pt, rt_v2, data_ok
     local cfg_pt_id = tonumber(cfg.get("point_table_id")) or 1
 
-    -- 新旧点表路由表：编号 → 新格式模块名
-    local V2_TABLES = {
-        [3] = "pt3_xian_meter",
-        [4] = "pt4_heat_meter",
-    }
+    -- 新旧点表路由：必须使用字面量 require（LuatOS 打包只登记字面量模块）
+    local is_v2_table =
+        (cfg_pt_id == 3) or (cfg_pt_id == 4)
 
-    if board.is_epm and V2_TABLES[cfg_pt_id] then
-        pt    = require(V2_TABLES[cfg_pt_id])
+    if board.is_epm and is_v2_table then
+        -- 新增已迁移点表时，在这里加一个 elseif 分支即可
+        if cfg_pt_id == 3 then
+            pt = require "pt3_xian_meter"
+        elseif cfg_pt_id == 4 then
+            pt = require "pt4_heat_meter"
+        end
         rt_v2 = require "runtime_v2"
-        local ok, err = rt_v2.init(pt, {
-            meter_index   = cfg.get("meter_index"),
-            up_slave_addr = cfg.get("up_slave_addr"),
-            clock         = os.time,
-        })
-        data_ok = ok
-        if not ok then
-            log.error("main", "runtime_v2 初始化失败，点表有误；已跳过业务，仅保活：" .. tostring(err))
+        if not pt then
+            data_ok = false
+            log.error("main", "新模型点表模块缺失，仅保活", "编号=" .. tostring(cfg_pt_id))
+        else
+            local ok, err = rt_v2.init(pt, {
+                meter_index   = cfg.get("meter_index"),
+                up_slave_addr = cfg.get("up_slave_addr"),
+                clock         = os.time,
+            })
+            data_ok = ok
+            if not ok then
+                log.error("main", "runtime_v2 初始化失败，点表有误；已跳过业务，仅保活：" .. tostring(err))
+            end
         end
     else
         store   = require "store"
