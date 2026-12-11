@@ -1,8 +1,8 @@
 --[[
 @module  data_src
-@summary MQTT 上行/下行数据源适配层（新模型 runtime_v2 / 旧 store 双栈）
-@version 1.0
-@date    2026.12.11
+@summary MQTT 上行/下行数据源适配层（新模型 runtime_v2 单栈）
+@version 2.0
+@date    2026.12.12
 @usage
   local ds = require "data_src"
 
@@ -13,31 +13,36 @@
   ds.set_by_tag(dev_id, tag, v)  -- ok, reason("not_found"|"readonly"|"write_fail")
 
 说明：
-- 新模型下 values[1] 是点位语义值；多寄存器点（u32/f32）额外带原始低字，
-  与旧 store.get_point_values() 的载荷保持一致；
-- 派生点（无下行）只有 values[1]，ts 取源点位，和旧 calc 行为一致。
+- 旧 store 已废弃，本层只对接 runtime_v2；
+- values[1] 是点位语义值；多寄存器点（u32/f32）额外带原始低位字，
+  与旧载荷保持一致（平台侧解析代码不用改）；
+- 派生点（无下行）只有 values[1]，ts 取源点位；
+- 数据层未就绪（点表非法等保活场景）时所有查询返回空，绝不抛错，
+  保证 MQTT/OTA 通道仍能工作。
 ]]
-local store = require "store"
-local rt    = require "runtime_v2"
+local rt = require "runtime_v2"
 
 local _M = {}
 
--- ============================================================
--- 新模型侧
--- ============================================================
 local cache = { tag_map = nil }
+
+local function ready()
+    return rt.ready == true
+end
 
 -- (dev_id, tag) -> point
 local function tag_map()
     if cache.tag_map then return cache.tag_map end
     local map = {}
-    for _, pid in ipairs(rt.point_ids()) do
-        local p = rt.get_point(pid)
-        if p then
-            local dev = _M.dev_of(p)
-            if dev ~= nil then
-                map[dev] = map[dev] or {}
-                map[dev][p.id] = p
+    if ready() then
+        for _, pid in ipairs(rt.point_ids()) do
+            local p = rt.get_point(pid)
+            if p then
+                local dev = _M.dev_of(p)
+                if dev ~= nil then
+                    map[dev] = map[dev] or {}
+                    map[dev][p.id] = p
+                end
             end
         end
     end
@@ -65,7 +70,7 @@ local function v2_point_values()
             local v, errcode, ts = rt.get(pid)
             local values = { v or 0 }
 
-            -- 多寄存器采集点：附带原始低字（与旧载荷一致）；派生点只有首值
+            -- 多寄存器采集点：附带原始低位字（与旧载荷一致）；派生点只有首值
             if p.downlink and (p.downlink.count or 1) > 1 then
                 local raw = rt.get_raw(pid)
                 for i = 2, p.downlink.count do
@@ -89,38 +94,30 @@ end
 -- 对外接口
 -- ============================================================
 function _M.ready()
-    if rt.ready then return true end
-    local regs = store.get_all_regs()
-    return regs and #regs > 0
+    return ready()
 end
 
 function _M.point_values()
-    if rt.ready then return v2_point_values() end
-    return store.get_point_values()
+    if not ready() then return {} end
+    return v2_point_values()
 end
 
 function _M.slot_of(dev_id, tag)
-    if rt.ready then
-        local p = tag_map()[dev_id] and tag_map()[dev_id][tag]
-        if not p then return nil end
-        local v, errcode, ts = rt.get(p.id)
-        return { data = v, ts = ts, errcode = errcode }
-    end
-    return store.get_slot_by_tag(dev_id, tag)
+    if not ready() then return nil end
+    local p = tag_map()[dev_id] and tag_map()[dev_id][tag]
+    if not p then return nil end
+    local v, errcode, ts = rt.get(p.id)
+    return { data = v, ts = ts, errcode = errcode }
 end
 
 function _M.has_tag(dev_id, tag)
-    if rt.ready then
-        return tag_map()[dev_id] ~= nil and tag_map()[dev_id][tag] ~= nil
-    end
-    return store.get_reg_by_tag(dev_id, tag) ~= nil
+    if not ready() then return false end
+    return tag_map()[dev_id] ~= nil and tag_map()[dev_id][tag] ~= nil
 end
 
 function _M.set_by_tag(dev_id, tag, value)
-    if rt.ready then
-        return rt.mqtt_set(dev_id, tag, value)
-    end
-    return store.set_by_tag(dev_id, tag, value)
+    if not ready() then return false, "not_found" end
+    return rt.mqtt_set(dev_id, tag, value)
 end
 
 return _M

@@ -17,7 +17,7 @@ receiver.lua 在 "recv" 事件回调里拿到 topic 和 payload 后，
   /s2/${sn}   → call（读网关参数）、set（改网关参数）、ota（远程升级）
 
 与 EPM 原工程的差异：
-  1. set 不再直接操作 485，统一走 store.set_by_tag；
+  1. set 不再直接操作 485，统一走 data_src.set_by_tag；
      具体落到"485 写穿透"还是"本机 DO"，由各板注册的 writer 决定
      （EPM = write_through，EHV = do_write），本文件完全不区分板型；
   2. call 的 ts 为空/缺省时返回该设备的全部点位（两板行为一致）；
@@ -53,7 +53,7 @@ local function store_ready()
     return ds.ready()
 end
 
--- JSON 对象的 key 永远是字符串（{"240":{...}}），而 point_table 里的 dev_id 是数字
+-- JSON 对象的 key 永远是字符串（{"240":{...}}），而点表里的 dev_id 是数字
 -- 查 store 前必须归一化，否则 regs_by_tag["1"] 取不到 regs_by_tag[1]
 -- 回包时仍用原始 key，保证和服务端下发的一致
 local function norm_dev(dev_id)

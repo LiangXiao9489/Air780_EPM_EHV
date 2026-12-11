@@ -36,17 +36,16 @@ else
     -- 2. 配置：默认值按板型裁剪，require 即加载/落盘
     local cfg = require "config"
 
-    -- 3. 数据层：
-    --    EPM 只认新模型点表（2/3/4/5），1 号测试表已废弃；
-    --    EHV 本轮仍走旧 store（未迁移，保持原样）
-    --    约定：点表编号不支持只关闭「业务」（485/采集/从站/上报），
+    -- 3. 数据层：编号全局唯一且与板型绑定
+    --    1 号 = EHV 专用（本机 4DI/4DO）；2~99 = EPM 专用（modbus 转 modbus）
+    --    号段允许不连续：以后新增点表只需加一个 elseif 分支（必须字面量 require）
+    --    约定：点表编号无效只关闭「业务」（485/采集/从站/上报），
     --          绝不能顺带把网络/MQTT/OTA 关掉，否则现场无法远程恢复
-    local store, pt, rt_v2, data_ok, data_reason
+    local pt, rt_v2, data_ok, data_reason
     local cfg_pt_id = tonumber(cfg.get("point_table_id"))
+    local table_no  = cfg_pt_id
 
     if board.is_epm then
-        -- 新增已迁移点表时，在这里加一个 elseif 分支即可
-        -- 必须使用字面量 require（LuatOS 打包只登记字面量模块）
         if cfg_pt_id == 2 then
             pt = require "pt2_heat_pump"
         elseif cfg_pt_id == 3 then
@@ -56,44 +55,35 @@ else
         elseif cfg_pt_id == 5 then
             pt = require "pt5_dtsu6606"
         end
-
-        if not pt then
-            data_ok = false
-            data_reason = "点表编号不支持（1 号测试表已废弃，仅支持 2/3/4/5）"
-        else
-            rt_v2 = require "runtime_v2"
-            local ok, err = rt_v2.init(pt, {
-                meter_index   = cfg.get("meter_index"),
-                up_slave_addr = cfg.get("up_slave_addr"),
-                clock         = os.time,
-            })
-            data_ok = ok
-            if not ok then
-                data_reason = "runtime_v2 初始化失败：" .. tostring(err)
-            end
-        end
     else
-        -- EHV：本地 DI/DO 仍由旧 store 驱动，本轮不动
-        store = require "store"
-        pt    = require "point_table"
-        if not pt then
-            data_ok = false
-            data_reason = "point_table 未返回本板点表"
-        else
-            data_ok = store.init(pt)
-            if not data_ok then
-                data_reason = "store 初始化失败，点表有误"
-            end
+        -- EHV 只认 1 号点表（本机 IO），其它编号一律不加载
+        table_no = 1
+        pt = require "pt1_ehv_pump"
+    end
+
+    if not pt then
+        data_ok = false
+        data_reason = "点表编号不支持（1 号归 EHV，EPM 支持 2~99）"
+    else
+        rt_v2 = require "runtime_v2"
+        local ok, err = rt_v2.init(pt, {
+            meter_index   = cfg.get("meter_index"),
+            up_slave_addr = cfg.get("up_slave_addr"),
+            clock         = os.time,
+        })
+        data_ok = ok
+        if not ok then
+            data_reason = "runtime_v2 初始化失败：" .. tostring(err)
         end
     end
 
     if data_ok then
         log.error("main", "数据层就绪",
-                  "板型=" .. board.name, "点表编号=" .. tostring(cfg_pt_id))
+                  "板型=" .. board.name, "点表编号=" .. tostring(table_no))
     else
         -- 注意：这里必须继续往下执行，网络/MQTT/OTA 不能因为点表错误而停掉
         log.error("main", "数据层未启动，业务已跳过（485/采集/从站/上报）",
-                  "点表编号=" .. tostring(cfg_pt_id),
+                  "点表编号=" .. tostring(table_no),
                   "原因=" .. tostring(data_reason),
                   "网络+MQTT+OTA 仍会启动，可通过 /s2 改 point_table_id 后重启恢复")
     end
@@ -103,7 +93,7 @@ else
     require "net_led"
     require "reset_btn"
 
-    -- 5. 传输层：按板型动态初始化 1~N 路 485
+    -- 5. 传输层与采集链路：仅数据层就绪才启动
     if data_ok then
         local hardware = require "hardware"
 
@@ -114,14 +104,13 @@ else
 
         hardware.init()
 
-        -- 6. 采集链路（板型相关）
-        if rt_v2 then
-            -- 新模型：采集 / 从站应答 / 写穿透 已接入
+        -- 6. 采集链路与下行写入（板型相关）
+        if board.is_epm then
+            -- EPM：主站轮询 u1 + 写穿透（点位下行编码后的原始字 → u1 总线）
             require "uart_lock"
             local core = require "core"
             local uart_lock = require "uart_lock"
 
-            -- 新模型写穿透：点位下行编码后的原始字 → u1 总线
             rt_v2.set_writer(function(p, words)
                 local dl = p.downlink
                 if not dl or (dl.kind or "modbus_rtu") ~= "modbus_rtu" then
@@ -184,29 +173,39 @@ else
             end)
 
             require "master"
-            require "slave"
-
-            log.error("main", "点表已切换到新模型(runtime_v2)",
-                      "编号=" .. cfg_pt_id,
-                      "轮询块=" .. #rt_v2.poll_blocks(),
-                      "点位=" .. #rt_v2.model.points,
-                      "采集+从站已接入")
         else
-            -- EHV：本地 DI/DO 采集，写入 store 后由从站/上报消费
+            -- EHV：本机 4DI/4DO（无主站），写入落到 DO 通道
             local di_mod = require "di"
             local do_mod = require "do"
 
             di_mod.init()
             do_mod.init()
 
-            store.set_writer(require("do_write").write)
+            rt_v2.set_writer(function(p, words)
+                local dl = p.downlink
+                if not dl or dl.kind ~= "local_gpio" then
+                    return nil, 0x04
+                end
+                if not do_mod.set(dl.ch, words[1]) then
+                    log.warn("main", "本地 DO 写入失败",
+                             "point_id=" .. tostring(p.id), "ch=" .. tostring(dl.ch))
+                    return nil, 0x04
+                end
+                return true
+            end)
+
             require "sampler"
         end
 
-        -- 7. 从站应答（两板共用，走 u2）—— 新模型已在上面启动过
-        if not rt_v2 then
-            require "slave"
-        end
+        -- 7. 从站应答（两板共用，走 u2）
+        require "slave"
+
+        log.error("main", "点表已切换到新模型(runtime_v2)",
+                  "编号=" .. tostring(table_no),
+                  "轮询块=" .. #rt_v2.poll_blocks(),
+                  "本地块=" .. #rt_v2.local_blocks(),
+                  "点位=" .. #rt_v2.model.points,
+                  "采集+从站已接入")
     end
 
     -- 8. 网络与 MQTT 链路：与数据层解耦，必须无条件启动

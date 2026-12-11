@@ -1,64 +1,74 @@
 --[[
 @module  sampler
-@summary 本地采样任务：DI/DO 状态定时写入 store（仅 EHV 加载）
-@version 1.0
-@date    2026.11.18
+@summary 本地 IO 采样任务：把 DI/DO 状态定时写入新模型缓存（仅 EHV 加载）
+@version 2.0
+@date    2026.12.12
 @usage
 采样周期取配置项 local_sample_ms（默认 500ms）。
 
-采样对象：点表中带 ch 字段的点位
-  reg_type=2（离散输入）→ di.get(ch)
-  reg_type=1（线圈）    → do.get(ch)（状态表，不读 GPIO）
+采样对象：点表中 kind="local_gpio" 的下行点（collector.local_blocks() 已按点分块）
+  下行 rw="r"  → di.get(ch)      本机 4 路 DI
+  下行 rw="rw" → do.get(ch)      本机 DO 状态表（不读 GPIO，GPIO3 读回不可靠）
 
-写入 store 后：
+写入走 rt.on_poll -> collector -> point_store，与 485 采集完全同一条路径：
   - 上行从站（u2）能读到实时值
   - MQTT 的 call 能读到不超过一个采样周期的值
   - report 的变化检测按自己的 change_check_sec 比较缓存
-]]
 
-local store  = require "store"
+DI 跳变时额外 publish MQTT_REPORT_WAKE：
+  change 检测默认 5 秒一轮，短于 5 秒的脉冲会被整段漏掉，必须主动唤醒。
+]]
+local rt     = require "runtime_v2"
 local config = require "config"
 local di     = require "di"
 local do_mod = require "do"
 
-local dev_id = store.get_primary_dev()
-
-local function read_point(reg)
-    if not reg.ch then
-        return nil
-    end
-    if reg.reg_type == 2 then
-        return di.get(reg.ch)
-    elseif reg.reg_type == 1 then
-        return do_mod.get(reg.ch)
-    end
-    return nil
-end
-
 sys.taskInit(function()
     sys.wait(1000)
 
+    while not rt.ready do
+        sys.wait(500)
+    end
+
     local period = tonumber(config.get("local_sample_ms")) or 500
-    log.info("sampler", "本地采样启动",
-             "dev=" .. tostring(dev_id), "周期=" .. period .. "ms")
+    log.info("sampler", "本地采样启动", "周期=" .. period .. "ms",
+             "采样点=" .. #rt.local_blocks())
 
     local last_di = {}
-    while true do
-        local regs = store.get_regs_by_dev(dev_id) or {}
-        for i = 1, #regs do
-            local reg = regs[i]
-            local v = read_point(reg)
-            if v ~= nil then
-                store.write_by_a(dev_id, reg.s_addr, v, 0)
 
-                -- DI 变化时打一条日志，便于现场测试
-                -- 同时唤醒上报 task：change 检测默认 5 秒一轮，短于 5 秒的脉冲会被整段漏掉
-                if reg.reg_type == 2 and last_di[reg.tag] ~= v then
-                    last_di[reg.tag] = v
-                    log.info("sampler", "DI 变化", reg.tag .. "=" .. v)
-                    sys.publish("MQTT_REPORT_WAKE")   -- 与 report.lua 的 WAKE_TOPIC 保持一致
+    while true do
+        for _, blk in ipairs(rt.local_blocks()) do
+            local words = {}
+            local errcode = 0
+
+            for _, it in ipairs(blk.points) do
+                local p  = rt.get_point(it.pid)
+                local dl = p and p.downlink
+                local v
+
+                if not dl or dl.ch == nil then
+                    errcode = 0x04
+                elseif dl.rw == "r" then
+                    v = di.get(dl.ch)
+                else
+                    v = do_mod.get(dl.ch)
+                end
+
+                if v == nil then
+                    errcode = 0x04
+                    v = 0
+                end
+                words[it.offset + 1] = v
+
+                -- DI 跳变：打日志并唤醒上报 task，避免短脉冲被漏报
+                if errcode == 0 and dl and dl.rw == "r" and last_di[it.pid] ~= v then
+                    last_di[it.pid] = v
+                    log.info("sampler", "DI 变化", tostring(it.pid) .. "=" .. v)
+                    sys.publish("MQTT_REPORT_WAKE")
                 end
             end
+
+            rt.on_poll(blk, words, errcode)
         end
 
         sys.wait(period)

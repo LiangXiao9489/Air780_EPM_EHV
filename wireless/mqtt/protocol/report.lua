@@ -12,7 +12,7 @@ require 即启动一个 task，负责三件事：
 3. realIndex 快速上报：由 down.lua 的 indexReal 指令调 report.start_index_real(msg)
    → 立刻上行一次，之后按 iv 周期上行，持续 du 秒后自动恢复。
 
-数据来源：store.get_point_values()
+数据来源：data_src.point_values()（新模型 runtime_v2 单栈）
   EPM：master 轮询 u1 从机填充的缓存
   EHV：sampler 本地采样 DI/DO 填充的缓存
 上行出口：sender.publish(topics.UP_DATA, payload, 1)
