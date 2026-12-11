@@ -84,7 +84,8 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 -- EPM：点表编号 1=测试 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表 + 上行从站地址 + 第几台表
 -- EHV：从站固定 240，只暴露"第几台循环泵"（上行地址百位偏移）
 if board.is_epm then
-    REG.point_table_id = { type = "number", min = 1, max = 5, requires_reboot = true }
+    -- 1 号测试表已废弃：只允许写 2~5，避免平台把网关改到不可用的点表上
+    REG.point_table_id = { type = "number", min = 2, max = 5, requires_reboot = true }
     REG.up_slave_addr  = { type = "number", min = 1, max = 247, requires_reboot = true }
     REG.meter_index    = { type = "number", min = 1, max = 32,  requires_reboot = true }
 

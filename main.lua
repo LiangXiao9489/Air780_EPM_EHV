@@ -9,7 +9,7 @@
 require "sys" 
 
 PROJECT = "Epm"
-VERSION = "1.261209.3"
+VERSION = "1.261211.1"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
@@ -37,17 +37,16 @@ else
     local cfg = require "config"
 
     -- 3. 数据层：
-    --    已迁移到新模型的点表（2/3/4/5）走 runtime_v2；
-    --    其余（1）仍走旧 store（自动按编号分流，无需配置开关）
-    local store, pt, rt_v2, data_ok
-    local cfg_pt_id = tonumber(cfg.get("point_table_id")) or 1
+    --    EPM 只认新模型点表（2/3/4/5），1 号测试表已废弃；
+    --    EHV 本轮仍走旧 store（未迁移，保持原样）
+    --    约定：点表编号不支持只关闭「业务」（485/采集/从站/上报），
+    --          绝不能顺带把网络/MQTT/OTA 关掉，否则现场无法远程恢复
+    local store, pt, rt_v2, data_ok, data_reason
+    local cfg_pt_id = tonumber(cfg.get("point_table_id"))
 
-    -- 新旧点表路由：必须使用字面量 require（LuatOS 打包只登记字面量模块）
-    local is_v2_table =
-        (cfg_pt_id == 2) or (cfg_pt_id == 3) or (cfg_pt_id == 4) or (cfg_pt_id == 5)
-
-    if board.is_epm and is_v2_table then
+    if board.is_epm then
         -- 新增已迁移点表时，在这里加一个 elseif 分支即可
+        -- 必须使用字面量 require（LuatOS 打包只登记字面量模块）
         if cfg_pt_id == 2 then
             pt = require "pt2_heat_pump"
         elseif cfg_pt_id == 3 then
@@ -57,11 +56,12 @@ else
         elseif cfg_pt_id == 5 then
             pt = require "pt5_dtsu6606"
         end
-        rt_v2 = require "runtime_v2"
+
         if not pt then
             data_ok = false
-            log.error("main", "新模型点表模块缺失，仅保活", "编号=" .. tostring(cfg_pt_id))
+            data_reason = "点表编号不支持（1 号测试表已废弃，仅支持 2/3/4/5）"
         else
+            rt_v2 = require "runtime_v2"
             local ok, err = rt_v2.init(pt, {
                 meter_index   = cfg.get("meter_index"),
                 up_slave_addr = cfg.get("up_slave_addr"),
@@ -69,17 +69,33 @@ else
             })
             data_ok = ok
             if not ok then
-                log.error("main", "runtime_v2 初始化失败，点表有误；已跳过业务，仅保活：" .. tostring(err))
+                data_reason = "runtime_v2 初始化失败：" .. tostring(err)
             end
         end
     else
-        store   = require "store"
-        pt      = require "point_table"
-        data_ok = store.init(pt)
-        if not data_ok then
-            -- 点表有误时不启动业务，但仍然喂狗/闪灯，避免变成复位循环
-            log.error("main", "store 初始化失败，点表有误；已跳过业务，仅保活")
+        -- EHV：本地 DI/DO 仍由旧 store 驱动，本轮不动
+        store = require "store"
+        pt    = require "point_table"
+        if not pt then
+            data_ok = false
+            data_reason = "point_table 未返回本板点表"
+        else
+            data_ok = store.init(pt)
+            if not data_ok then
+                data_reason = "store 初始化失败，点表有误"
+            end
         end
+    end
+
+    if data_ok then
+        log.error("main", "数据层就绪",
+                  "板型=" .. board.name, "点表编号=" .. tostring(cfg_pt_id))
+    else
+        -- 注意：这里必须继续往下执行，网络/MQTT/OTA 不能因为点表错误而停掉
+        log.error("main", "数据层未启动，业务已跳过（485/采集/从站/上报）",
+                  "点表编号=" .. tostring(cfg_pt_id),
+                  "原因=" .. tostring(data_reason),
+                  "网络+MQTT+OTA 仍会启动，可通过 /s2 改 point_table_id 后重启恢复")
     end
 
     -- 4. 设备支撑（无论数据层是否就绪都要运行）
@@ -174,15 +190,7 @@ else
                       "编号=" .. cfg_pt_id,
                       "轮询块=" .. #rt_v2.poll_blocks(),
                       "点位=" .. #rt_v2.model.points,
-                      "采集+从站+MQTT已接入")
-        elseif board.is_epm then
-            -- EPM：u1 互斥锁 + 485 写穿透 + 主站轮询
-            require "uart_lock"
-
-            local write_through = require "write_through"
-            store.set_writer(write_through.write)
-
-            require "master" 
+                      "采集+从站已接入")
         else
             -- EHV：本地 DI/DO 采集，写入 store 后由从站/上报消费
             local di_mod = require "di"
@@ -195,21 +203,23 @@ else
             require "sampler"
         end
 
-        -- 7~9. 从站 / 网络 / 上报
+        -- 7. 从站应答（两板共用，走 u2）—— 新模型已在上面启动过
         if not rt_v2 then
-            -- 7. 从站应答（两板共用，走 u2）—— 新模型已在上面启动过
             require "slave"
         end
-
-        -- 8. 网络与 MQTT 链路（两板完全相同，数据源经 data_src 双栈适配）
-        require "net_4g"
-        require "sntp"
-        -- require "net_watchdog"   -- 网络看门狗：需要时再放开
-        require "basic"
-
-        -- 9. 上行协议：real / change / realIndex（两板共用）
-        require "report"
     end
+
+    -- 8. 网络与 MQTT 链路：与数据层解耦，必须无条件启动
+    --    远程改参数（/s2 set point_table_id 等）和 OTA 升级都依赖这条通道；
+    --    点表无效时如果连这里也跳过，设备就彻底失去远程恢复能力（变砖）
+    require "net_4g"
+    require "sntp"
+    -- require "net_watchdog"   -- 网络看门狗：需要时再放开
+    require "basic"
+
+    -- 9. 上行协议：real / change / realIndex（两板共用）
+    --    数据层未就绪时 report task 内部会自动等待，不会空转上报
+    require "report"
 end
 
 sys.run()
