@@ -10,6 +10,8 @@
       writer     = function(point, words) ... end,  -- 下行总线写入（step8 注入）
   })
   local ok, code = uplink_write.write(up_dev, reg_type, addr, words)
+  -- MQTT 通道（按点位 tag 写，value 为点语义值，不经视图换算）
+  local ok2, code2 = uplink_write.write_point(point_id, value)
 
 写入流程（读的逆过程）：
   1. idx.resolve(..., "w")：必须整段覆盖一个视图，否则 0x02
@@ -104,7 +106,69 @@ local function resolve_target(pid, value)
 end
 
 -- ============================================================
--- 写入口
+-- 点位级写入（MQTT 通道用）：value 为「点语义值」，不经过视图换算
+--   返回：true / nil, 异常码
+-- ============================================================
+local function do_write_semantic(pid, value)
+    -- 逆推到目标采集点
+    local target_pid, target_val, terr = resolve_target(pid, value)
+    if not target_pid then
+        return nil, terr or _M.EX_DEVICE_FAILURE
+    end
+
+    local tp = store_ref.get_point(target_pid)
+    if tp.downlink.rw == "r" then
+        warn("目标点只读", "point_id=" .. tostring(target_pid))
+        return nil, _M.EX_ILLEGAL_ADDR
+    end
+
+    -- 按下行类型编码
+    local out_words, overflow = codec.encode(tp.downlink.type, target_val, {
+        order = tp.downlink.order,
+        round = "round",
+    })
+    if not out_words then
+        warn("下行编码失败", "point_id=" .. tostring(target_pid), "type=" .. tostring(tp.downlink.type))
+        return nil, _M.EX_DEVICE_FAILURE
+    end
+    if overflow then
+        warn("写入值越界", "point_id=" .. tostring(target_pid), "type=" .. tostring(tp.downlink.type))
+        return nil, _M.EX_ILLEGAL_VALUE
+    end
+
+    -- 写总线
+    if not writer then
+        warn("未注册下行 writer")
+        return nil, _M.EX_DEVICE_FAILURE
+    end
+    local ok, werr = writer(tp, out_words)
+    if not ok then
+        local code = _M.EX_DEVICE_FAILURE
+        if type(werr) == "number" then code = werr end
+        return nil, code
+    end
+
+    -- 回填缓存（与采集路径同一入口，保证 raw/value/ts 一致）
+    local sok, serr = store_ref.write_down(target_pid, out_words, 0)
+    if not sok then
+        warn("写入成功但缓存回填失败", "point_id=" .. tostring(target_pid), tostring(serr))
+    end
+    return true
+end
+
+-- ============================================================
+-- 点位级写入入口：MQTT set 用，value 为点语义值（原始单位）
+-- ============================================================
+function _M.write_point(pid, value)
+    if not store_ref then return nil, _M.EX_DEVICE_FAILURE end
+    if type(value) ~= "number" or value ~= value then
+        return nil, _M.EX_ILLEGAL_VALUE
+    end
+    return do_write_semantic(pid, value)
+end
+
+-- ============================================================
+-- 写入口（Modbus 从站用）
 --   words: 上位机写入的字数组（FC05/06 单个，FC0F/10 多个）
 --   返回：true / nil, 异常码
 -- ============================================================
@@ -146,57 +210,14 @@ function _M.write(up_dev, reg_type, addr, words)
     local conv = view.conv
     local k = (conv and conv.k) or 1
     local b = (conv and conv.b) or 0
-    local v_sem
     if k == 0 then
         warn("视图换算 k=0 不可逆", "point_id=" .. tostring(pid))
         return nil, _M.EX_DEVICE_FAILURE
     end
-    v_sem = (v_up - b) / k
+    local v_sem = (v_up - b) / k
 
-    -- 4. 逆推到目标采集点
-    local target_pid, target_val, terr = resolve_target(pid, v_sem)
-    if not target_pid then
-        return nil, terr or _M.EX_DEVICE_FAILURE
-    end
-
-    local tp = store_ref.get_point(target_pid)
-    if tp.downlink.rw == "r" then
-        warn("目标点只读", "point_id=" .. tostring(target_pid))
-        return nil, _M.EX_ILLEGAL_ADDR
-    end
-
-    -- 5. 按下行类型编码
-    local out_words, overflow = codec.encode(tp.downlink.type, target_val, {
-        order = tp.downlink.order,
-        round = "round",
-    })
-    if not out_words then
-        warn("下行编码失败", "point_id=" .. tostring(target_pid), "type=" .. tostring(tp.downlink.type))
-        return nil, _M.EX_DEVICE_FAILURE
-    end
-    if overflow then
-        warn("写入值越界", "point_id=" .. tostring(target_pid), "type=" .. tostring(tp.downlink.type))
-        return nil, _M.EX_ILLEGAL_VALUE
-    end
-
-    -- 6. 写总线
-    if not writer then
-        warn("未注册下行 writer")
-        return nil, _M.EX_DEVICE_FAILURE
-    end
-    local ok, werr = writer(tp, out_words)
-    if not ok then
-        local code = _M.EX_DEVICE_FAILURE
-        if type(werr) == "number" then code = werr end
-        return nil, code
-    end
-
-    -- 7. 回填缓存（与采集路径同一入口，保证 raw/value/ts 一致）
-    local sok, serr = store_ref.write_down(target_pid, out_words, 0)
-    if not sok then
-        warn("写入成功但缓存回填失败", "point_id=" .. tostring(target_pid), tostring(serr))
-    end
-    return true
+    -- 4~7. 点位级写入（逆推 + 编码 + 写总线 + 回填）
+    return do_write_semantic(pid, v_sem)
 end
 
 return _M
