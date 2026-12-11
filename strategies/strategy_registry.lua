@@ -32,4 +32,31 @@ function _M.is_invertible(name)
     return s ~= nil and s.invertible == true
 end
 
+-- 策略实现按需加载（未引用的策略文件不会被 require，控制固件体积）
+local impls = {}
+
+function _M.impl(name)
+    local cached = impls[name]
+    if cached ~= nil then
+        return cached or nil
+    end
+    if not _M.list[name] then
+        impls[name] = false
+        return nil
+    end
+    local ok, mod = pcall(require, name)
+    impls[name] = (ok and type(mod) == "table") and mod or false
+    return impls[name] or nil
+end
+
+-- 构建 { name = impl } 映射，供 point_store / uplink_write 注入
+function _M.build_impls()
+    local out = {}
+    for name in pairs(_M.list) do
+        local m = _M.impl(name)
+        if m then out[name] = m end
+    end
+    return out
+end
+
 return _M
