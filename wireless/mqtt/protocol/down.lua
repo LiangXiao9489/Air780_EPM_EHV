@@ -27,7 +27,7 @@ handler 回调签名：function(msg)  msg 是 decode 后的完整表
 ]]
 
 local topics = require "topics"
-local store  = require "store"
+local ds     = require "data_src"
 local up     = require "up"
 local ack    = require "ack"
 local sender = require "sender"
@@ -48,10 +48,9 @@ local function now_str()
     return os.date("%Y-%m-%d %H:%M:%S")
 end
 
--- 检查 store 是否就绪（点表初始化失败时为空）
+-- 检查数据层是否就绪（点表初始化失败时为空）
 local function store_ready()
-    local regs = store.get_all_regs()
-    return regs and #regs > 0
+    return ds.ready()
 end
 
 -- JSON 对象的 key 永远是字符串（{"240":{...}}），而 point_table 里的 dev_id 是数字
@@ -88,7 +87,7 @@ local TOPIC_HANDLERS = {
                     local ts = body.ts or {}
                     if #ts == 0 then
                         -- 空表全量：按设备列出点表里全部 tag
-                        for _, p in ipairs(store.get_point_values()) do
+                        for _, p in ipairs(ds.point_values()) do
                             if p.dev_id == did then
                                 ts[#ts + 1] = p.tag
                             end
@@ -98,7 +97,7 @@ local TOPIC_HANDLERS = {
                     end
 
                     for _, tag in ipairs(ts) do
-                        local slot = store.get_slot_by_tag(did, tag)
+                        local slot = ds.slot_of(did, tag)
                         if not slot then
                             log.warn("mqtt.down", "call tag 不存在", dev_id, tag)
                             -- 协议：q 是质量位 0/1，拿不到点位按质量差处理
@@ -167,10 +166,10 @@ local TOPIC_HANDLERS = {
                             else
                                 -- 板型差异在这里被完全屏蔽：
                                 -- EPM 落到 485 写穿透，EHV 落到本机 DO
-                                local ok, reason = store.set_by_tag(did, tag, num_val)
+                                local ok, reason = ds.set_by_tag(did, tag, num_val)
                                 if ok then
                                     any_written = true
-                                elseif reason == store.ERR_NOT_FOUND then
+                                elseif reason == "not_found" then
                                     all_ok = false
                                     not_found_tags[#not_found_tags + 1] = tag
                                     why = "tag 不存在"

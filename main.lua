@@ -37,13 +37,19 @@ else
     local cfg = require "config"
 
     -- 3. 数据层：
-    --    旧格式点表（1/2/4/5）走 store；
-    --    3 号点表已迁移到新模型，走 runtime_v2（自动按点表格式识别，无需配置开关）
+    --    已迁移到新模型的点表（3/4/...）走 runtime_v2；
+    --    其余（1/2/5）仍走旧 store（自动按编号分流，无需配置开关）
     local store, pt, rt_v2, data_ok
     local cfg_pt_id = tonumber(cfg.get("point_table_id")) or 1
 
-    if board.is_epm and cfg_pt_id == 3 then
-        pt    = require "pt3_xian_meter"
+    -- 新旧点表路由表：编号 → 新格式模块名
+    local V2_TABLES = {
+        [3] = "pt3_xian_meter",
+        [4] = "pt4_heat_meter",
+    }
+
+    if board.is_epm and V2_TABLES[cfg_pt_id] then
+        pt    = require(V2_TABLES[cfg_pt_id])
         rt_v2 = require "runtime_v2"
         local ok, err = rt_v2.init(pt, {
             meter_index   = cfg.get("meter_index"),
@@ -82,8 +88,7 @@ else
 
         -- 6. 采集链路（板型相关）
         if rt_v2 then
-            -- 3 号点表：新模型装配完成，采集与从站应答已接入
-            -- （MQTT 上报告在后续步骤接入）
+            -- 新模型：采集 / 从站应答 / 写穿透 已接入
             require "uart_lock"
             local core = require "core"
             local uart_lock = require "uart_lock"
@@ -153,10 +158,11 @@ else
             require "master"
             require "slave"
 
-            log.error("main", "3 号点表已切换到新模型(runtime_v2)",
+            log.error("main", "点表已切换到新模型(runtime_v2)",
+                      "编号=" .. cfg_pt_id,
                       "轮询块=" .. #rt_v2.poll_blocks(),
                       "点位=" .. #rt_v2.model.points,
-                      "采集+从站已接入")
+                      "采集+从站+MQTT已接入")
         elseif board.is_epm then
             -- EPM：u1 互斥锁 + 485 写穿透 + 主站轮询
             require "uart_lock"
@@ -177,20 +183,20 @@ else
             require "sampler"
         end
 
-        -- 7~9. 从站 / 网络 / 上报：仍依赖旧 store，新模型接线完成前跳过
+        -- 7~9. 从站 / 网络 / 上报
         if not rt_v2 then
-            -- 7. 从站应答（两板共用，走 u2）
+            -- 7. 从站应答（两板共用，走 u2）—— 新模型已在上面启动过
             require "slave"
-
-            -- 8. 网络与 MQTT 链路（两板完全相同）
-            require "net_4g"
-            require "sntp"
-            -- require "net_watchdog"   -- 网络看门狗：需要时再放开
-            require "basic"
-
-            -- 9. 上行协议：real / change / realIndex（两板共用，数据源来自 store）
-            require "report"
         end
+
+        -- 8. 网络与 MQTT 链路（两板完全相同，数据源经 data_src 双栈适配）
+        require "net_4g"
+        require "sntp"
+        -- require "net_watchdog"   -- 网络看门狗：需要时再放开
+        require "basic"
+
+        -- 9. 上行协议：real / change / realIndex（两板共用）
+        require "report"
     end
 end
 

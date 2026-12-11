@@ -1,4 +1,4 @@
---[[
+﻿--[[
 @module  report
 @summary MQTT 上行定时上报：real（整点全量）/ change（变化）/ realIndex（首页快速）
 @version 1.0
@@ -24,7 +24,7 @@ require 即启动一个 task，负责三件事：
 ]]
 
 local topics = require "topics"
-local store  = require "store"
+local ds     = require "data_src"
 local up     = require "up"
 local ack    = require "ack"
 local sender = require "sender"
@@ -83,8 +83,7 @@ local function now_str(ts)
 end
 
 local function store_ready()
-    local regs = store.get_all_regs()
-    return regs and #regs > 0
+    return ds.ready()
 end
 
 -- 采集成功 → q="1"；失败 → q="0"（协议：q=1 服务端才存储）
@@ -97,7 +96,7 @@ end
 -- fixed_ts: 数字时所有 tag 都用这个时间戳（real 整点）；nil 时用各点自己的采集时间
 local function build_data(filter, fixed_ts)
     local d = {}
-    for _, p in ipairs(store.get_point_values()) do
+    for _, p in ipairs(ds.point_values()) do
         local keep = (filter == nil)
         if not keep then
             local ft = filter[p.dev_id]
@@ -129,7 +128,7 @@ end
 
 -- 把当前所有点位写进快照（real 上报后调用）
 local function commit_snapshot()
-    for _, p in ipairs(store.get_point_values()) do
+    for _, p in ipairs(ds.point_values()) do
         last[p.dev_id] = last[p.dev_id] or {}
         last[p.dev_id][p.tag] = {
             v = (p.values and p.values[1]) or 0,
@@ -143,7 +142,7 @@ local function diff_data()
     local d = {}
     local any = false
 
-    for _, p in ipairs(store.get_point_values()) do
+    for _, p in ipairs(ds.point_values()) do
         local v = (p.values and p.values[1]) or 0
         local q = (p.errcode == 0) and 1 or 0
         local prev = last[p.dev_id] and last[p.dev_id][p.tag]
@@ -261,14 +260,14 @@ function report.start_index_real(msg)
         local tags = body.ts
         if not tags or #tags == 0 then
             tags = {}
-            for _, p in ipairs(store.get_point_values()) do
+            for _, p in ipairs(ds.point_values()) do
                 if p.dev_id == did then tags[#tags + 1] = p.tag end
             end
         end
 
         local ok_tags, not_found = {}, {}
         for _, tag in ipairs(tags) do
-            if store.get_reg_by_tag(did, tag) then
+            if ds.has_tag(did, tag) then
                 ok_tags[#ok_tags + 1] = tag
             else
                 not_found[#not_found + 1] = tag
