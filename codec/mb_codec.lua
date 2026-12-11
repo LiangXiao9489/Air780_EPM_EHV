@@ -99,26 +99,34 @@ local function bytes_to_u32(b)
     return b[1] * 0x1000000 + b[2] * 0x10000 + b[3] * 0x100 + b[4]
 end
 
+-- 注意：32 位 Lua 不能写 0x80000000 / 0x100000000 这类超范围十六进制字面量，
+-- 它们会被折回（0x100000000 -> 0，0x80000000 -> -2147483648），
+-- 导致 % 0 崩溃或比较失效。以下一律用十进制字面量（溢出时 Lua 自动转浮点）。
+local TWO31 = 2147483648
+local TWO32 = 4294967296
+local U32_MAX = 4294967295
+
 local function bytes_to_i32(b)
     local u = bytes_to_u32(b)
-    if u >= 0x80000000 then
-        return u - 0x100000000
+    if u >= TWO31 then
+        return u - TWO32
     end
     return u
 end
 
 local function u32_to_bytes(v)
-    v = v % 0x100000000
+    if v < 0 then v = 0 end
+    if v >= U32_MAX then return { 0xFF, 0xFF, 0xFF, 0xFF } end
     return {
         math.floor(v / 0x1000000) % 0x100,
         math.floor(v / 0x10000) % 0x100,
         math.floor(v / 0x100) % 0x100,
-        v % 0x100,
+        math.floor(v) % 0x100,
     }
 end
 
 local function i32_to_bytes(v)
-    if v < 0 then v = v + 0x100000000 end
+    if v < 0 then v = v + TWO32 end
     return u32_to_bytes(v)
 end
 
@@ -176,7 +184,7 @@ local function f32_to_bytes(v)
     end
     if frac < 0 then frac = 0 end
     if frac >= 0x800000 then frac = 0x7FFFFF end
-    local bits = sign * 0x80000000 + exp * 0x800000 + frac
+    local bits = sign * TWO31 + exp * 0x800000 + frac
     return u32_to_bytes(bits)
 end
 
@@ -258,17 +266,17 @@ function _M.encode(t, value, opts)
             overflow = not finite
         elseif t == "u32" then
             local v = apply_round(value, opts.round)
-            overflow = (not finite) or v < 0 or v > 0xFFFFFFFF
+            overflow = (not finite) or v < 0 or v > U32_MAX
             if not finite then v = 0
             elseif v < 0 then v = 0
-            elseif v > 0xFFFFFFFF then v = 0xFFFFFFFF end
+            elseif v > U32_MAX then v = U32_MAX end
             b = u32_to_bytes(v)
         elseif t == "i32" then
             local v = apply_round(value, opts.round)
-            overflow = (not finite) or v < -0x80000000 or v > 0x7FFFFFFF
+            overflow = (not finite) or v < -TWO31 or v > 2147483647
             if not finite then v = 0
-            elseif v < -0x80000000 then v = -0x80000000
-            elseif v > 0x7FFFFFFF then v = 0x7FFFFFFF end
+            elseif v < -TWO31 then v = -TWO31
+            elseif v > 2147483647 then v = 2147483647 end
             b = i32_to_bytes(v)
         end
         return from_bytes(b), overflow

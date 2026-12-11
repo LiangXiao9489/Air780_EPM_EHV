@@ -44,7 +44,7 @@ else
 
     -- 新旧点表路由：必须使用字面量 require（LuatOS 打包只登记字面量模块）
     local is_v2_table =
-        (cfg_pt_id == 3) or (cfg_pt_id == 4)
+        (cfg_pt_id == 3) or (cfg_pt_id == 4) or (cfg_pt_id == 5)
 
     if board.is_epm and is_v2_table then
         -- 新增已迁移点表时，在这里加一个 elseif 分支即可
@@ -52,6 +52,8 @@ else
             pt = require "pt3_xian_meter"
         elseif cfg_pt_id == 4 then
             pt = require "pt4_heat_meter"
+        elseif cfg_pt_id == 5 then
+            pt = require "pt5_dtsu6606"
         end
         rt_v2 = require "runtime_v2"
         if not pt then

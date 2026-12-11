@@ -256,6 +256,28 @@ r, err = codec.encode("u16", 1, { order = "XYZW" })
 check("encode bad order returns nil", r == nil, tostring(err))
 
 -- ============================================================
+-- 10. 32 位字面量静态检查（设备端 Lua 为 32 位，超范围十六进制字面量会被折回）
+--     mb_codec.lua 中不允许出现数值 > 0x7FFFFFFF 的 0x... 字面量
+-- ============================================================
+local src_path = (arg and arg[0] and arg[0]:match("^(.*)[/\\][^/\\]+$") or ".") .. "/mb_codec.lua"
+local fh = io.open(src_path, "r")
+if fh then
+    local src = fh:read("*a")
+    fh:close()
+    local bad = {}
+    for line in src:gmatch("[^\n]+") do
+        local code = line:gsub("%-%-.*$", "")   -- 注释里允许出现，只看代码
+        for lit in code:gmatch("0x(%x+)") do
+            local n = tonumber(lit, 16)
+            if n and n > 2147483647 then bad[#bad + 1] = "0x" .. lit end
+        end
+    end
+    check("mb_codec 无 32 位溢出十六进制字面量", #bad == 0, table.concat(bad, ","))
+else
+    check("mb_codec 源码可读（跳过静态检查）", true)
+end
+
+-- ============================================================
 -- 汇总
 -- ============================================================
 print("")
