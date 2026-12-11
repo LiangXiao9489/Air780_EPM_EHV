@@ -65,6 +65,12 @@ function _M.init(idx, point_store, opts)
     return true
 end
 
+-- 运行期注册下行 writer（硬件初始化晚于数据层，需要二次绑定）
+function _M.set_writer(fn)
+    writer = fn
+    return true
+end
+
 -- ============================================================
 -- 逆推：从派生点语义值得到「有 downlink 的目标点 + 目标点语义值」
 --   返回 target_pid, target_value / nil, 异常码

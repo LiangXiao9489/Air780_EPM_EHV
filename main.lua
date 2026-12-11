@@ -34,15 +34,34 @@ if not board.is_known then
     log.error("main", "未知板型 bsp=" .. board.bsp .. "，已停止硬件初始化")
 else
     -- 2. 配置：默认值按板型裁剪，require 即加载/落盘
-    require "config"
+    local cfg = require "config"
 
-    -- 3. 数据层：点表展开 + 缓存初始化（显式调用，采集侧不再负责 init）
-    local store    = require "store"
-    local pt       = require "point_table"
-    local data_ok  = store.init(pt)
-    if not data_ok then
-        -- 点表有误时不启动业务，但仍然喂狗/闪灯，避免变成复位循环
-        log.error("main", "store 初始化失败，点表有误；已跳过业务，仅保活")
+    -- 3. 数据层：
+    --    旧格式点表（1/2/4/5）走 store；
+    --    3 号点表已迁移到新模型，走 runtime_v2（自动按点表格式识别，无需配置开关）
+    local store, pt, rt_v2, data_ok
+    local cfg_pt_id = tonumber(cfg.get("point_table_id")) or 1
+
+    if board.is_epm and cfg_pt_id == 3 then
+        pt    = require "pt3_xian_meter"
+        rt_v2 = require "runtime_v2"
+        local ok, err = rt_v2.init(pt, {
+            meter_index   = cfg.get("meter_index"),
+            up_slave_addr = cfg.get("up_slave_addr"),
+            clock         = os.time,
+        })
+        data_ok = ok
+        if not ok then
+            log.error("main", "runtime_v2 初始化失败，点表有误；已跳过业务，仅保活：" .. tostring(err))
+        end
+    else
+        store   = require "store"
+        pt      = require "point_table"
+        data_ok = store.init(pt)
+        if not data_ok then
+            -- 点表有误时不启动业务，但仍然喂狗/闪灯，避免变成复位循环
+            log.error("main", "store 初始化失败，点表有误；已跳过业务，仅保活")
+        end
     end
 
     -- 4. 设备支撑（无论数据层是否就绪都要运行）
@@ -62,7 +81,13 @@ else
         hardware.init()
 
         -- 6. 采集链路（板型相关）
-        if board.is_epm then
+        if rt_v2 then
+            -- 3 号点表：新模型已装配，采集/从站/MQTT 接线在后续步骤接入
+            log.error("main", "3 号点表已切换到新模型(runtime_v2)",
+                      "轮询块=" .. #rt_v2.poll_blocks(),
+                      "点位=" .. #rt_v2.model.points,
+                      "等待主站/从站/MQTT 接线")
+        elseif board.is_epm then
             -- EPM：u1 互斥锁 + 485 写穿透 + 主站轮询
             require "uart_lock"
 
@@ -82,17 +107,20 @@ else
             require "sampler"
         end
 
-        -- 7. 从站应答（两板共用，走 u2）
-        require "slave"
+        -- 7~9. 从站 / 网络 / 上报：仍依赖旧 store，新模型接线完成前跳过
+        if not rt_v2 then
+            -- 7. 从站应答（两板共用，走 u2）
+            require "slave"
 
-        -- 8. 网络与 MQTT 链路（两板完全相同）
-        require "net_4g"
-        require "sntp"
-        -- require "net_watchdog"   -- 网络看门狗：需要时再放开
-        require "basic"
+            -- 8. 网络与 MQTT 链路（两板完全相同）
+            require "net_4g"
+            require "sntp"
+            -- require "net_watchdog"   -- 网络看门狗：需要时再放开
+            require "basic"
 
-        -- 9. 上行协议：real / change / realIndex（两板共用，数据源来自 store）
-        require "report"
+            -- 9. 上行协议：real / change / realIndex（两板共用，数据源来自 store）
+            require "report"
+        end
     end
 end
 
