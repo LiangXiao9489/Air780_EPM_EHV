@@ -85,8 +85,9 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 -- EHV：点表固定 1 号（只读展示）+ 网关对上位机地址(up_slave_addr，默认 240，可配)
 --      不暴露 meter_index：EHV 没有"下行从机"，平台上的"从机号"一栏应为空
 if board.is_epm then
-    -- 1 号归 EHV 专用：EPM 只允许写 2~99，避免平台把网关改到不可用的点表上
-    REG.point_table_id = { type = "number", min = 2, max = 99, requires_reboot = true }
+    -- 1 号归 EHV 专用；EPM 允许写 2~99（已注册点表）或 9999（出厂未配置哨兵值，仅保活）
+    -- allow_sentinel 让 9999 绕过 min/max 校验，其余越界值仍被拒绝
+    REG.point_table_id = { type = "number", min = 2, max = 99, requires_reboot = true, allow_sentinel = 9999 }
     REG.up_slave_addr  = { type = "number", min = 1, max = 247, requires_reboot = true }
     REG.meter_index    = { type = "number", min = 1, max = 32,  requires_reboot = true }
 
@@ -262,6 +263,9 @@ local function validate(meta, raw)
         local n = tonumber(raw)
         if n == nil then return nil, "invalid_value" end
         if math.floor(n) ~= n then return nil, "invalid_value" end   -- 本文件所有 number 参数都是整数
+        if meta.allow_sentinel ~= nil and n == meta.allow_sentinel then
+            return n, nil    -- 哨兵值绕过 min/max（如 point_table_id=9999 表示未配置）
+        end
         if n < meta.min or n > meta.max then return nil, "invalid_value" end
         return n, nil
 

@@ -9,7 +9,7 @@
 require "sys" 
 
 PROJECT = "Project"
-VERSION = "1.261214.2"
+VERSION = "1.261214.3"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
@@ -46,7 +46,12 @@ else
     local table_no  = cfg_pt_id
 
     if board.is_epm then
-        if cfg_pt_id == 2 then
+        if cfg_pt_id == 9999 then
+            -- 出厂未配置哨兵值：不加载任何点表，进入保活模式（仅网络/MQTT/OTA 在跑），
+            -- 等待远程 /s2 下发 point_table_id 后重启恢复。绝不能因此关掉网络，否则变砖。
+            data_ok = false
+            data_reason = "出厂未配置点表（哨兵值 9999），已跳过 485 业务，等待远程下发 point_table_id 后重启恢复"
+        elseif cfg_pt_id == 2 then
             pt = require "pt2_heat_pump"
         elseif cfg_pt_id == 3 then
             pt = require "pt3_xian_meter"
@@ -64,8 +69,11 @@ else
     end
 
     if not pt then
-        data_ok = false
-        data_reason = "点表编号不支持（1 号归 EHV，EPM 支持 2~99）"
+        -- 9999 分支已设置过 data_reason，这里只处理「未注册的其它编号」
+        if data_reason == nil then
+            data_ok = false
+            data_reason = "点表编号未注册（EPM 已注册 2~6；9999 表示出厂未配置）"
+        end
     else
         rt_v2 = require "runtime_v2"
         local ok, err = rt_v2.init(pt, {

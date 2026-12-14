@@ -76,8 +76,8 @@ end
 
 -- ============================================================
 -- 站点身份默认值（EPM / EHV）
--- point_table_id 2~99（仅 EPM；1 号归 EHV，2=热泵 3=电表 4=热表 5=德力西）
--- EHV 固定使用 1 号点表（本机 4DI/4DO），点表编号不走站点配置、只读展示
+-- point_table_id 2~99 = 已注册点表；9999 = 出厂未配置哨兵值（不跑 485 业务，仅保活+MQTT/OTA）
+--                      仅 EPM；1 号归 EHV。EHV 固定使用 1 号点表，不走站点配置、只读展示
 -- up_slave_addr 网关对上位机的 Modbus 从站地址（EPM 默认 1 / EHV 默认 240，均可配）
 -- meter_index   第几台设备，用于计算上行寄存器基址（EPM 第几台表 / EHV 第几台循环泵）
 --               EHV 的 meter_index 不通过 MQTT 暴露（平台"从机号"一栏应为空）
@@ -85,8 +85,11 @@ end
 local SITE_DEFAULT = {}
 local SITE_KEYS    = {}
 
+-- 未配置点表的哨兵值：合法但不对应任何点表，上电后进入保活模式等待远程下发
+local UNCONFIGURED_TABLE_ID = 9999
+
 if board.is_epm then
-    SITE_DEFAULT.point_table_id = 3
+    SITE_DEFAULT.point_table_id = UNCONFIGURED_TABLE_ID
     SITE_DEFAULT.up_slave_addr  = 1
     SITE_DEFAULT.meter_index    = 1
 elseif board.is_ehv then
@@ -258,12 +261,17 @@ function _M.defaults()
 end
 
 -- 恢复出厂：清空业务配置 → 删除 gateway 文件 → 重启
--- 站点身份（site 文件）保留，避免多台网关恢复出厂后从站地址冲突
+-- 站点身份中：point_table_id 重置为未配置哨兵值（重新等待远程下发），
+--            但保留 up_slave_addr / meter_index，避免多台网关恢复出厂后从站地址冲突
 function _M.factory_reset()
-    log.warn("config", "恢复出厂设置！（保留站点身份）")
+    log.warn("config", "恢复出厂设置！（保留站点从站地址与台号，点表重置为未配置）")
     cfg = {}
     os.remove(CONFIG_PATH)
-    log.info("config", "业务配置文件已删除，即将重启...")
+    if SITE_KEYS.point_table_id then
+        scfg.point_table_id = UNCONFIGURED_TABLE_ID
+        save_to(SITE_PATH, scfg)
+    end
+    log.info("config", "业务配置文件已删除，点表已重置为未配置，即将重启...")
     rtos.reboot()
 end
 
