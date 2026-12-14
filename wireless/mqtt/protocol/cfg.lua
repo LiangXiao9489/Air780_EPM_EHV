@@ -81,9 +81,9 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "report_real_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 
 -- 站点身份，存 /site_cfg.json（恢复出厂保留），修改后重启生效
--- EPM：点表编号 2=机组 3=电表 4=热表 5=德力西DTSU6606csp电表 + 上行从站地址 + 第几台表
--- （1 号归 EHV 本机 IO；EPM 号段 2~99，允许不连续）
--- EHV：从站固定 240，只暴露"第几台循环泵"（上行地址百位偏移）
+-- EPM：当前点表编号(point_table_id) + 网关对上位机地址(up_slave_addr) + 从机号(meter_index)
+-- EHV：点表固定 1 号（只读展示）+ 网关对上位机地址(up_slave_addr，默认 240，可配)
+--      不暴露 meter_index：EHV 没有"下行从机"，平台上的"从机号"一栏应为空
 if board.is_epm then
     -- 1 号归 EHV 专用：EPM 只允许写 2~99，避免平台把网关改到不可用的点表上
     REG.point_table_id = { type = "number", min = 2, max = 99, requires_reboot = true }
@@ -94,8 +94,10 @@ if board.is_epm then
     PARAM_ORDER[#PARAM_ORDER + 1] = "up_slave_addr"
     PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
 elseif board.is_ehv then
-    REG.meter_index = { type = "number", min = 1, max = 32, requires_reboot = true }
-    PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
+    REG.up_slave_addr = { type = "number", min = 1, max = 247, requires_reboot = true }
+    -- point_table_id 不在 REG：由 status_get 以只读形式返回固定值 1
+    PARAM_ORDER[#PARAM_ORDER + 1] = "point_table_id"
+    PARAM_ORDER[#PARAM_ORDER + 1] = "up_slave_addr"
 end
 
 -- 写使能（EPM：write_through_en / EHV：mqtt_do_en）
@@ -119,6 +121,8 @@ local READONLY = {
     model = true, fw = true, sn = true, imei = true, iccid = true,
     csq = true, ip = true, uptime_s = true,
     sys_need_reboot = true, sys_last_error = true,
+    -- EHV 的点表编号固定 1，只允许读；EPM 的该项在 REG 中（可写），REG 优先于此表
+    point_table_id = true,
 }
 
 -- ============================================================
@@ -176,6 +180,10 @@ local function status_get(key)
         return pending_reboot and "1" or "0"
     elseif key == "sys_last_error" then
         return last_error
+    elseif key == "point_table_id" then
+        -- EHV 固定 1 号点表，只读展示；EPM 的该项在 REG 中，不会走到这里
+        if board.is_ehv then return "1" end
+        return nil
     end
     return nil
 end

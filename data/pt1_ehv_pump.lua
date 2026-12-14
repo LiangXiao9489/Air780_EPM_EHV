@@ -32,7 +32,7 @@ return {
     meta = {
         protocol_version = "EHV_circulating_pump_1.0.0", -- 仅说明
         slave_dev        = { 240 },                     -- 下行设备号 / MQTT 设备 id
-        up_slave_addr    = 240,                         -- 上行 Modbus 从站地址（EHV 固定 240）
+        up_slave_addr    = 240,                         -- 上行从站地址默认值（站点配置 up_slave_addr 可覆盖）
         up_base          = { ["di"] = 0, ["do"] = 0 },  -- 按区上行基址（PDU）
     },
 
