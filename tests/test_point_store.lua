@@ -1,7 +1,7 @@
 --[[
-@file    data/test_point_store.lua
+@file    tests/test_point_store.lua
 @summary point_store 的单元测试（PC 端 Lua 5.3+ 运行）
-@usage   在工程根目录执行：lua data/test_point_store.lua
+@usage   在工程根目录执行：lua tests/test_point_store.lua
 ]]
 -- 路径自举（模拟 LuatOS 递归 require）
 if package and package.path then

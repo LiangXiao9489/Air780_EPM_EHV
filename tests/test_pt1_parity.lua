@@ -1,6 +1,6 @@
 --[[
 1 号点表（EHV 本机 4DI/4DO）迁移对照测试
-运行：lua data/test_pt1_parity.lua
+运行：lua tests/test_pt1_parity.lua
 重点：local_gpio 下行、地址展开、本地采样入库、线圈写、只读视图拒写
 （PC 端不需要 GPIO：采样与写穿透都用桩替代）
 ]]

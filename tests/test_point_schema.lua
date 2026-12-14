@@ -1,7 +1,7 @@
 --[[
-@file    data/test_point_schema.lua
+@file    tests/test_point_schema.lua
 @summary point_schema 的单元测试（PC 端 Lua 5.3+ 运行）
-@usage   在工程根目录执行：lua data/test_point_schema.lua
+@usage   在工程根目录执行：lua tests/test_point_schema.lua
 ]]
 -- 路径自举：模拟 LuatOS 递归 require，让 require "mb_codec"/"point_schema"/"strategy_registry"
 -- 能分别找到 codec/mb_codec.lua、data/point_schema.lua、strategies/strategy_registry.lua

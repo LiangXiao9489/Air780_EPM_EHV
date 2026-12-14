@@ -1,9 +1,9 @@
 --[[
-@file    data/test_pt3_parity.lua
+@file    tests/test_pt3_parity.lua
 @summary 3 号点表迁移一致性验证：新格式表 vs 旧 EPM_TABLES[3] 金标准
-@usage   在工程根目录执行：lua data/test_pt3_parity.lua
+@usage   在工程根目录执行：lua tests/test_pt3_parity.lua
 
-金标准（GOLDEN）逐项抄自旧 data/point_table.lua 的 EPM_TABLES[3]，
+金标准（GOLDEN）逐项抄自已废弃的旧点表（原 point_table.lua 中的 EPM_TABLES[3]），
 任何一项不一致都说明迁移引入了回归。
 ]]
 if package and package.path then

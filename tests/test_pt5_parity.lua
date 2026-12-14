@@ -1,6 +1,6 @@
 --[[
 5 号点表（德力西电表）迁移对照测试
-运行：lua data/test_pt5_parity.lua
+运行：lua tests/test_pt5_parity.lua
 重点：同一 pos_neg 策略，表 5 用 u32 视图（表 3 用 f32），上行编码不同
 ]]
 package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path

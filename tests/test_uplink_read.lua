@@ -1,7 +1,7 @@
 --[[
-@file    data/test_uplink_read.lua
+@file    tests/test_uplink_read.lua
 @summary uplink_read 的单元测试（PC 端 Lua 5.3+ 运行）
-@usage   在工程根目录执行：lua data/test_uplink_read.lua
+@usage   在工程根目录执行：lua tests/test_uplink_read.lua
 ]]
 -- 路径自举（模拟 LuatOS 递归 require）
 if package and package.path then

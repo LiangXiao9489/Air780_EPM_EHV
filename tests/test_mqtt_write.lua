@@ -1,7 +1,7 @@
 --[[
-@file    data/test_mqtt_write.lua
+@file    tests/test_mqtt_write.lua
 @summary mqtt_write 的单元测试（PC 端 Lua 5.3+ 运行）
-@usage   在工程根目录执行：lua data/test_mqtt_write.lua
+@usage   在工程根目录执行：lua tests/test_mqtt_write.lua
 ]]
 if package and package.path then
     local arg0 = (arg and arg[0]) or ""

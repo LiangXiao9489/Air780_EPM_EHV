@@ -1,7 +1,7 @@
 --[[
-@file    data/test_runtime_v2.lua
+@file    tests/test_runtime_v2.lua
 @summary runtime_v2 装配与接口单元测试
-@usage   lua data/test_runtime_v2.lua
+@usage   lua tests/test_runtime_v2.lua
 ]]
 if package and package.path then
     local arg0 = (arg and arg[0]) or ""

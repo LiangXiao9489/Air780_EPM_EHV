@@ -1,7 +1,7 @@
 --[[
-@file    data/test_collector.lua
+@file    tests/test_collector.lua
 @summary collector 单元测试（分组 / 分发 / 失败填充）
-@usage   lua data/test_collector.lua
+@usage   lua tests/test_collector.lua
 ]]
 if package and package.path then
     local arg0 = (arg and arg[0]) or ""

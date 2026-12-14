@@ -1,6 +1,6 @@
 --[[
 data_src 单元测试（PC 端，无硬件）
-运行：lua data/test_data_src.lua
+运行：lua tests/test_data_src.lua
 ]]
 package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
 

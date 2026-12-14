@@ -1,6 +1,6 @@
 --[[
 2 号点表（热泵）迁移对照测试
-运行：lua data/test_pt2_parity.lua
+运行：lua tests/test_pt2_parity.lua
 重点：唯一带可写点的点表 —— 写穿透 / 可写派生点 / 只写命令点
 ]]
 package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path

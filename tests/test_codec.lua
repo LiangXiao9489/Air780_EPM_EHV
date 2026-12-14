@@ -1,11 +1,11 @@
 --[[
-@file    codec/test_codec.lua
+@file    tests/test_codec.lua
 @summary codec 模块的单元测试（纯断言，PC 端 Lua 5.3+ 或 LuatOS 设备上均可运行）
 @usage
   PC 端（需先有 lua 解释器）：
     cd 到工程根目录，执行：
-      lua codec/test_codec.lua
-    （Windows 下若 lua.exe 在 _tools 目录：  _tools\lua54.exe codec\test_codec.lua）
+      lua tests/test_codec.lua
+    （Windows 下若 lua.exe 在 _tools 目录：  _tools\lua54.exe tests\test_codec.lua）
   设备端（LuatOS）：
     临时在 main.lua 里加一句  require "test_codec"  并烧录，看串口日志，
     测试结束后删掉该行。
@@ -16,7 +16,7 @@
 任何一条失败会立即打印原因并以非零退出（PC）/打印 FAIL 汇总（设备）。
 ]]
 
--- 让本文件既能在工程根目录用 `lua codec/test_codec.lua` 跑，
+-- 让本文件既能在工程根目录用 `lua tests/test_codec.lua` 跑，
 -- 也能在 LuatOS 上被 `require "test_codec"` 跑。
 -- PC 端手动把工程根及各源码子目录加入 package.path，模拟 LuatOS 递归 require。
 if package and package.path then
@@ -259,8 +259,15 @@ check("encode bad order returns nil", r == nil, tostring(err))
 -- 10. 32 位字面量静态检查（设备端 Lua 为 32 位，超范围十六进制字面量会被折回）
 --     mb_codec.lua 中不允许出现数值 > 0x7FFFFFFF 的 0x... 字面量
 -- ============================================================
-local src_path = (arg and arg[0] and arg[0]:match("^(.*)[/\\][^/\\]+$") or ".") .. "/mb_codec.lua"
-local fh = io.open(src_path, "r")
+-- 本脚本已移到 tests/，mb_codec.lua 在 <工程根>/codec 下：
+-- 依次尝试 <root>/codec/mb_codec.lua、./codec/mb_codec.lua、./mb_codec.lua
+local here = (arg and arg[0] and arg[0]:match("^(.*)[/\\][^/\\]+$")) or "."
+local root = here:match("^(.*)[/\\][^/\\]+$") or "."
+local fh, src_path
+for _, cand in ipairs({ root .. "/codec/mb_codec.lua", "./codec/mb_codec.lua", "./mb_codec.lua" }) do
+    local f = io.open(cand, "r")
+    if f then fh = f; src_path = cand; break end
+end
 if fh then
     local src = fh:read("*a")
     fh:close()

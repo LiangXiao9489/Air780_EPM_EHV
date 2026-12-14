@@ -1,6 +1,6 @@
 --[[
 4 号点表（热表）迁移对照测试
-运行：lua data/test_pt4_parity.lua
+运行：lua tests/test_pt4_parity.lua
 ]]
 package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
 
