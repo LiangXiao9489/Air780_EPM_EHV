@@ -54,6 +54,8 @@ else
             pt = require "pt4_heat_meter"
         elseif cfg_pt_id == 5 then
             pt = require "pt5_dtsu6606"
+        elseif cfg_pt_id == 6 then
+            pt = require "pt6_temp_sensor"
         end
     else
         -- EHV 只认 1 号点表（本机 IO），其它编号一律不加载
