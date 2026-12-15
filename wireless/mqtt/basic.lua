@@ -20,7 +20,7 @@
 
 注意：
 1、CONNACK 有独立超时（CONNACK_TIMEOUT_MS），broker 不回包不会让任务永久挂死；
-2、重连采用 5s 起步、翻倍、30s 封顶的退避，订阅一直被拒也不会高频刷 broker；
+2、重连采用固定 5s 间隔（不翻倍），未连上就一直每 5s 重试，直到连接成功；
 3、keepalive 设 60s，小于网络看门狗（5 分钟）的一半，偶发丢一次 pong 不会触发重启。
 ]]
 
@@ -58,9 +58,8 @@ end
 -- 连接行为参数
 -- ============================================================
 local KEEPALIVE_SEC        = 60       -- 心跳间隔（秒）
-local CONNACK_TIMEOUT_MS   = 30000    -- 等 CONNACK 的超时，防永久挂死
-local RECONNECT_DELAY_MIN  = 5000     -- 重连退避起点（毫秒）
-local RECONNECT_DELAY_MAX  = 30000    -- 重连退避上限（毫秒）
+local CONNACK_TIMEOUT_MS   = 5000     -- 等 CONNACK 的超时（与重连节奏对齐，避免卡 30s）
+local RECONNECT_DELAY_MS   = 5000     -- 重连间隔：固定 5s，未连上就一直每 5s 重试
 
 -- mqtt_main 的任务名（与 sender / receiver 解耦，不再复用 sender 的前缀）
 local TASK_NAME = "mqtt_main"
@@ -122,7 +121,6 @@ local function mqtt_client_main_task_func()
     local mqtt_client
     local result
     local msg
-    local retry_delay = RECONNECT_DELAY_MIN
 
     while true do
         -- 1. 等默认网卡拿到 IP
@@ -180,8 +178,6 @@ local function mqtt_client_main_task_func()
         end
 
         log.info("mqtt.main", "connect success")
-        -- 连接成功，退避时间复位
-        retry_delay = RECONNECT_DELAY_MIN
         -- 把 client 交给 sender，由它按队列发送
         sys.sendMsg(sender.TASK_NAME, "MQTT_EVENT", "CONNECT_OK", mqtt_client)
         -- 广播给外部监听者（LED / 网络状态等）
@@ -226,7 +222,7 @@ local function mqtt_client_main_task_func()
 
         ::EXCEPTION_PROC::
 
-        -- 5. 异常出口：清残留事件、通知 sender 断开、释放 client、退避后重连
+        -- 5. 异常出口：清残留事件、通知 sender 断开、释放 client、5s 后重连
         sys.cleanMsg(TASK_NAME)
         sys.sendMsg(sender.TASK_NAME, "MQTT_EVENT", "DISCONNECTED")
         -- 广播给外部监听者（LED / 网络状态等）
@@ -237,12 +233,9 @@ local function mqtt_client_main_task_func()
             mqtt_client = nil
         end
 
-        log.warn("mqtt.main", "reconnect after", retry_delay, "ms")
-        sys.wait(retry_delay)
-        retry_delay = retry_delay * 2
-        if retry_delay > RECONNECT_DELAY_MAX then
-            retry_delay = RECONNECT_DELAY_MAX
-        end
+        -- 固定 5s 后重连（不翻倍）；只要没连上就一直每 5s 尝试，直到成功
+        log.warn("mqtt.main", "reconnect after", RECONNECT_DELAY_MS, "ms")
+        sys.wait(RECONNECT_DELAY_MS)
     end
 end
 
