@@ -10,7 +10,7 @@ if package and package.path then
     local arg0 = (arg and arg[0]) or ""
     local here = arg0:match("^(.*)[/\\][^/\\]+$")
     local root = (here and here:match("^(.*)[/\\][^/\\]+$")) or "."
-    local dirs = { root, root .. "/codec", root .. "/data", root .. "/strategies" }
+    local dirs = { root, root .. "/codec", root .. "/data", root .. "/pt", root .. "/strategies" }
     local p = {}
     for _, d in ipairs(dirs) do
         p[#p + 1] = d .. "/?.lua"

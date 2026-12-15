@@ -2,7 +2,7 @@
 4 号点表（热表）迁移对照测试
 运行：lua tests/test_pt4_parity.lua
 ]]
-package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
+package.path = "./?.lua;./data/?.lua;./pt/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
 
 log = { info = function() end, warn = function() end, error = function() end }
 

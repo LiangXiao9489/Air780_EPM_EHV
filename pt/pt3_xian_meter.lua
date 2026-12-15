@@ -1,5 +1,5 @@
 --[[
-@file    data/pt3_xian_meter.lua
+@file    pt/pt3_xian_meter.lua
 @summary 3 号点表（西安电表）—— 新模型格式（point/downlink/views）
 @version 3.0
 @date    2026.12.11

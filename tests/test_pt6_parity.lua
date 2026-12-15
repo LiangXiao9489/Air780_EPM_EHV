@@ -6,7 +6,7 @@
   * 上行 AI 输入寄存器 34801 -> PDU 4800，f32（Real 2 寄存器），(raw-400)/10
   * meter_index 展开：第 2 台 -> 34901（PDU 4900）
 ]]
-package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
+package.path = "./?.lua;./data/?.lua;./pt/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
 
 log = { info = function() end, warn = function() end, error = function() end }
 

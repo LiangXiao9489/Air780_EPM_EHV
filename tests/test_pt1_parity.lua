@@ -4,7 +4,7 @@
 重点：local_gpio 下行、地址展开、本地采样入库、线圈写、只读视图拒写
 （PC 端不需要 GPIO：采样与写穿透都用桩替代）
 ]]
-package.path = "./?.lua;./data/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
+package.path = "./?.lua;./data/?.lua;./pt/?.lua;./codec/?.lua;./strategies/?.lua;" .. package.path
 
 log = { info = function() end, warn = function() end, error = function() end }
 
