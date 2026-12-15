@@ -61,6 +61,8 @@ else
             pt = require "pt5_dtsu6606"
         elseif cfg_pt_id == 6 then
             pt = require "pt6_temp_sensor"
+        elseif cfg_pt_id == 7 then
+            pt = require "pt7_cm530h"
         end
     else
         -- EHV 只认 1 号点表（本机 IO），其它编号一律不加载
@@ -72,7 +74,7 @@ else
         -- 9999 分支已设置过 data_reason，这里只处理「未注册的其它编号」
         if data_reason == nil then
             data_ok = false
-            data_reason = "点表编号未注册（EPM 已注册 2~6；9999 表示出厂未配置）"
+            data_reason = "点表编号未注册（EPM 已注册 2~7；9999 表示出厂未配置）"
         end
     else
         rt_v2 = require "runtime_v2"
