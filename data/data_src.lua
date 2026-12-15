@@ -51,23 +51,18 @@ local function tag_map()
 end
 
 -- MQTT 设备号（报文 d 的 key）：与下行从机地址刻意解耦
---   解析顺序：点位 up_dev_id（一网关多设备） > 点表 meta.up_dev_id > 兜底 downlink.dev
---   单设备点表在 meta 里写 1（如 pt1/pt6），平台侧恒为 1，靠 topic 的 SN 区分网关；
+--   解析顺序：点位 up_dev_id（一网关多设备） > 点表 meta.up_dev_id（缺省已在
+--   point_schema 补成 1）。绝不回退到 downlink.dev，避免漏填时设备号变成物理地址。
 --   downlink.dev（如 17）只用于 485 报文，绝不出现在 MQTT 侧。
 function _M.dev_of(p)
     local seen = {}
-    local dl_dev = nil
     while p do
         if p.up_dev_id then return p.up_dev_id end
-        if not dl_dev and p.downlink then dl_dev = p.downlink.dev end
         if not p.from or seen[p.id] then break end
         seen[p.id] = true
         p = rt.get_point(p.from)
     end
-
-    local meta = rt.model and rt.model.meta
-    if meta and meta.up_dev_id then return meta.up_dev_id end
-    return dl_dev
+    return rt.model and rt.model.meta.up_dev_id or 1
 end
 
 local function v2_point_values()

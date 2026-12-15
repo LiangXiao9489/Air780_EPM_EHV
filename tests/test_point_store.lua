@@ -278,8 +278,9 @@ end
 do
     local raw = {
         points = {
-            { id = "d1_ua", downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
-            { id = "d2_ua", downlink = { dev = 2, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+            -- 多设备表：rule16 要求逐点声明 up_dev_id（MQTT 设备号）
+            { id = "d1_ua", up_dev_id = 1, downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+            { id = "d2_ua", up_dev_id = 2, downlink = { dev = 2, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
         },
     }
     fresh(raw)

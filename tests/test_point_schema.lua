@@ -337,18 +337,24 @@ expect_reject("top: empty points", { points = {} }, "points", REAL)
 do
     local t = base()
     local m = expect_accept("rule15: 未声明 up_dev_id 接受", t, REAL)
-    check("rule15: 未声明时 meta 不补值（运行期兜底 dev）",
-          m and m.meta.up_dev_id == nil, m and tostring(m.meta.up_dev_id))
+    check("rule15: 缺省一律补 1（不回退 downlink.dev）",
+          m and m.meta.up_dev_id == 1, m and tostring(m.meta.up_dev_id))
 
     local t2 = base(); t2.meta.up_dev_id = 7
     local m2 = expect_accept("rule15: meta 声明 7 接受", t2, REAL)
     check("rule15: meta 值被保留", m2 and m2.meta.up_dev_id == 7, m2 and tostring(m2.meta.up_dev_id))
 
-    -- 单点覆盖（一网关多设备）：保留到 model.points
-    local t3 = base(); t3.points[1].up_dev_id = 3; t3.points[2].up_dev_id = 4
+    -- 单点覆盖（一网关多设备）：不同 dev 各自声明，保留到 model.points
+    local t3 = {
+        meta = { up_base = 6400 },
+        points = {
+            { id = "x", up_dev_id = 3, downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+            { id = "y", up_dev_id = 4, downlink = { dev = 2, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+        },
+    }
     local m3 = expect_accept("rule15: 单点 up_dev_id 接受", t3, REAL)
-    check("rule15: 单点值保留", m3 and m3.by_id["src"].up_dev_id == 3
-          and m3.by_id["src_w"].up_dev_id == 4)
+    check("rule15: 单点值保留", m3 and m3.by_id["x"].up_dev_id == 3
+          and m3.by_id["y"].up_dev_id == 4)
 
     for _, bad in ipairs({ 0, 248, -1, 1.5, "1" }) do
         local tb = base(); tb.meta.up_dev_id = bad
@@ -357,6 +363,47 @@ do
         local tp = base(); tp.points[1].up_dev_id = bad
         expect_reject("rule15: point.up_dev_id=" .. tostring(bad) .. " 拒绝", tp, "rule15", REAL)
     end
+end
+
+-- ===== rule16: 多设备表必须逐点声明 up_dev_id =====
+do
+    local function two_devs()
+        return {
+            meta = { up_base = 6400 },
+            points = {
+                { id = "a", downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+                { id = "b", downlink = { dev = 2, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+            },
+        }
+    end
+
+    -- 两个不同 dev 且都没写 up_dev_id → 拒绝（否则会被挤到同一个 MQTT 设备号）
+    expect_reject("rule16: 多 dev 未声明 up_dev_id 拒绝", two_devs(), "rule16", REAL)
+
+    -- 只给其中一个写也不够
+    local t2 = two_devs(); t2.points[1].up_dev_id = 1
+    expect_reject("rule16: 只声明一半也拒绝", t2, "rule16", REAL)
+
+    -- 两个都声明 → 接受
+    local t3 = two_devs(); t3.points[1].up_dev_id = 1; t3.points[2].up_dev_id = 2
+    local m3 = expect_accept("rule16: 逐点声明后接受", t3, REAL)
+    check("rule16: 两台的 MQTT 号各自保留",
+          m3 and m3.by_id["a"].up_dev_id == 1 and m3.by_id["b"].up_dev_id == 2)
+
+    -- 单设备表（同一个 dev）无需逐点声明
+    local t4 = base()
+    local m4 = expect_accept("rule16: 单 dev 表无需逐点声明", t4, REAL)
+    check("rule16: 单 dev 表 meta 默认 1", m4 and m4.meta.up_dev_id == 1)
+
+    -- 同一个 dev 的两个点位声明了不同 up_dev_id → 自相矛盾，拒绝
+    local t5 = {
+        meta = { up_base = 6400 },
+        points = {
+            { id = "x", up_dev_id = 1, downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "r" } },
+            { id = "y", up_dev_id = 2, downlink = { dev = 1, fc = 3, addr = 0x01, type = "u16", rw = "r" } },
+        },
+    }
+    expect_reject("rule16: 同一 dev 声明不一致的 up_dev_id 拒绝", t5, "rule16", REAL)
 end
 
 -- ===== 汇总 =====

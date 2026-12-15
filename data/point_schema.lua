@@ -27,7 +27,8 @@ up_slave_addr 等在 step3 地址展开时才介入）。任一规则不过 → 
   rule11 同一 (dev,fc) 下行地址区间不重叠；local_gpio 同方向同 ch 不重复
   rule13 downlink.rw 与 view.dir 一致：下行只读点不允许出现在 dir 含 w 的视图
   rule14 若显式声明 count，必须与 type 推导出的一致（v1 推荐不写）
-  rule15 meta.up_dev_id 若声明，必须是 1~247 的整数（缺省补 1）
+  rule15 meta/point.up_dev_id 若声明必须是 1~247 整数；meta 缺省补 1
+  rule16 一张表含 2 个以上不同下行 dev 时，必须逐点声明 up_dev_id
 ]]
 local codec = require "mb_codec"
 
@@ -117,9 +118,9 @@ function _M.load(raw, opts)
     end
 
     -- 上行设备号（MQTT 报文的 d key）：与下行从机地址刻意解耦
-    --   meta.up_dev_id   ：整表默认值（写在点表里，平台不可改）
+    --   meta.up_dev_id   ：整表默认值，缺省补 1（单设备架构统一逻辑编号 1）
     --   point.up_dev_id  ：单点覆盖，仅「一网关多设备」时使用
-    --   都不写时兜底为 downlink.dev（pt2~5 正好等于 1，行为不变）
+    --   注意：绝不回退到 downlink.dev，否则漏填时 MQTT 设备号会变成物理地址
     local function valid_up_dev(u, where)
         if u == nil then return true end
         if type(u) ~= "number" or u ~= math.floor(u) or u < 1 or u > 247 then
@@ -132,6 +133,7 @@ function _M.load(raw, opts)
     local meta = raw.meta or {}
     local ok_u, err_u = valid_up_dev(meta.up_dev_id, "meta")
     if not ok_u then return nil, err_u end
+    meta.up_dev_id = meta.up_dev_id or 1
 
     -- 第一轮：建 id 索引 + rule1 唯一性 + rule2 值源结构
     local by_id = {}
@@ -175,6 +177,45 @@ function _M.load(raw, opts)
 
         by_id[id] = p
         points[#points + 1] = p
+    end
+
+    ---- rule16: 一网关多设备时，必须逐点声明 up_dev_id ----
+    -- 单设备表（所有下行点同一个 dev）用 meta.up_dev_id 即可；
+    -- 若一张表里有 2 个以上不同 dev，却没人写 point.up_dev_id，
+    -- 这些设备会被挤到同一个 MQTT 设备号下，平台将无法区分它们。
+    do
+        local devs, ndev = {}, 0
+        local conflict = nil
+        for i = 1, #points do
+            local p = points[i]
+            local d = p.downlink and p.downlink.dev
+            if d ~= nil then
+                local rec = devs[d]
+                if not rec then
+                    rec = { declared = false }
+                    devs[d] = rec
+                    ndev = ndev + 1
+                end
+                if p.up_dev_id then
+                    if rec.value ~= nil and rec.value ~= p.up_dev_id then
+                        conflict = string.format("dev=%s 的点位声明了不一致的 up_dev_id（%s / %s）",
+                                                 tostring(d), tostring(rec.value), tostring(p.up_dev_id))
+                    end
+                    rec.declared = true
+                    rec.value = p.up_dev_id
+                end
+            end
+        end
+        if conflict then return nil, "rule16: " .. conflict end
+        if ndev > 1 then
+            for d, rec in pairs(devs) do
+                if not rec.declared then
+                    return nil, string.format(
+                        "rule16: 点表含 %d 个不同下行 dev，但 dev=%s 没有点位声明 up_dev_id（MQTT 设备号）",
+                        ndev, tostring(d))
+                end
+            end
+        end
     end
 
     ---- rule6: from 目标存在 + 无环，同时得到拓扑序 ----
