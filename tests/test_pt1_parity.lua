@@ -123,8 +123,8 @@ check("writer 收到 ch=1 v=1", wrote[1] and wrote[1].id == "onoff_cmd"
 local wr = rt.read(240, 1, 0, 1)
 check("写后读回 = 1", wr and wr[1] == 1, wr and wr[1])
 
--- MQTT 通道写同一个点（dev=240 / tag=onoff_cmd）
-local mok, mreason = rt.mqtt_set(240, "onoff_cmd", 0)
+-- MQTT 通道写同一个点（MQTT 设备号 = up_dev_id = 1 / tag=onoff_cmd）
+local mok, mreason = rt.mqtt_set(1, "onoff_cmd", 0)
 check("MQTT 写 onoff_cmd 成功", mok == true, mreason)
 check("MQTT 写后读回 = 0", (rt.read(240, 1, 0, 1) or {})[1] == 0)
 
@@ -140,8 +140,16 @@ check("写未映射线圈地址 → 0x02", wok2 == nil and wcode2 == 0x02, "code
 local wok3, wcode3 = rt.write(240, 1, 0, { 1, 0 })
 check("跨到未映射地址(0,1) → 0x02", wok3 == nil and wcode3 == 0x02, "code=" .. tostring(wcode3))
 
-local mok2, mreason2 = rt.mqtt_set(240, "no_such_tag", 1)
+local mok2, mreason2 = rt.mqtt_set(1, "no_such_tag", 1)
 check("MQTT 未知 tag → not_found", mok2 == false and mreason2 == "not_found", tostring(mreason2))
+
+-- MQTT 设备号恒为 1（up_dev_id），与下行 local_gpio 标签 240 解耦
+local ds1 = require "data_src"
+check("点表声明 up_dev_id = 1", rt.model.meta.up_dev_id == 1, rt.model.meta.up_dev_id)
+check("data_src 设备号 = 1（不是 240）",
+      ds1.dev_of(rt.get_point("run_state_fb")) == 1, ds1.dev_of(rt.get_point("run_state_fb")))
+check("has_tag(1,'run_state_fb') = true", ds1.has_tag(1, "run_state_fb") == true)
+check("has_tag(240,'run_state_fb') = false（240 不进 MQTT）", ds1.has_tag(240, "run_state_fb") == false)
 
 -- ============================================================
 -- 6. meter_index=2 → 全体地址 +100

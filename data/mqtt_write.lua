@@ -40,16 +40,23 @@ local function warn(...)
     if log and log.warn then log.warn("mqtt_write", ...) end
 end
 
--- 沿 from 链找到点位所属下行设备号
+-- MQTT 设备号（报文 d 的 key）：与下行从机地址解耦
+--   解析顺序与 data_src.dev_of 保持一致：
+--   点位 up_dev_id > 点表 meta.up_dev_id > 兜底 downlink.dev
 local function point_dev(p, model)
     local depth = 0
+    local dl_dev = nil
     while p and depth < MAX_DEPTH do
         depth = depth + 1
-        if p.downlink then return p.downlink.dev end
-        if not p.from then return nil end
+        if p.up_dev_id then return p.up_dev_id end
+        if not dl_dev and p.downlink then dl_dev = p.downlink.dev end
+        if not p.from then break end
         p = model.by_id[p.from]
     end
-    return nil
+
+    local meta = model and model.meta
+    if meta and meta.up_dev_id then return meta.up_dev_id end
+    return dl_dev
 end
 
 -- ============================================================

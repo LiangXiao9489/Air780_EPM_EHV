@@ -30,14 +30,20 @@
   现场无法修改，因此本表把 dev 固定为 17，且同一路 485 只挂 1 台。
   多台传感器 = 多台网关：每台网关的 site_cfg.meter_index 取 1..N，
   上行地址随之落在 34801 / 34901 / 35001……；
-  MQTT 侧每台网关都是 dev=17 + tag=temp，由网关 SN 区分，不存在地址冲突。
+  MQTT 侧每台网关都是 dev=1 + tag=temp，由网关 SN 区分，不存在地址冲突。
   注意 meter_index 只影响「上行地址偏移」，不会改变下行从机号（永远是 17）。
+
+三个"地址"的分工（切勿混用）：
+  up_slave_addr ：上位机访问网关的 Modbus 从站地址（站点配置，可改）
+  downlink.dev  ：网关访问设备的 485 从机地址（本表写死 17，只出现在 485 报文里）
+  up_dev_id     ：MQTT 报文 d 的 key（本表 = 1，一网关一设备时恒定）
 ]]
 return {
     meta = {
         protocol_version = "EPM_temp_sensor_1.0.0",
         -- 仅作文档说明；真正生效的是每个点的 downlink.dev（全工程无代码读取本字段）
         slave_dev        = { 17 },
+        up_dev_id        = 1,                  -- MQTT 报文 d 的 key（不是 17，也不进 485）
         up_base          = 4800,               -- 上位机 AI 区起址（PDU，对应 34801）
         stride           = 100,                -- 同类设备每台步进
         -- 串口 9600 8N1 即 profile 默认值，无需 port_override

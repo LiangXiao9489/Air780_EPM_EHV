@@ -333,6 +333,32 @@ end
 expect_reject("top: raw not table", "not a table", "不是 table", REAL)
 expect_reject("top: empty points", { points = {} }, "points", REAL)
 
+-- ===== rule15: meta.up_dev_id（MQTT 设备号，与下行 dev 解耦）=====
+do
+    local t = base()
+    local m = expect_accept("rule15: 未声明 up_dev_id 接受", t, REAL)
+    check("rule15: 未声明时 meta 不补值（运行期兜底 dev）",
+          m and m.meta.up_dev_id == nil, m and tostring(m.meta.up_dev_id))
+
+    local t2 = base(); t2.meta.up_dev_id = 7
+    local m2 = expect_accept("rule15: meta 声明 7 接受", t2, REAL)
+    check("rule15: meta 值被保留", m2 and m2.meta.up_dev_id == 7, m2 and tostring(m2.meta.up_dev_id))
+
+    -- 单点覆盖（一网关多设备）：保留到 model.points
+    local t3 = base(); t3.points[1].up_dev_id = 3; t3.points[2].up_dev_id = 4
+    local m3 = expect_accept("rule15: 单点 up_dev_id 接受", t3, REAL)
+    check("rule15: 单点值保留", m3 and m3.by_id["src"].up_dev_id == 3
+          and m3.by_id["src_w"].up_dev_id == 4)
+
+    for _, bad in ipairs({ 0, 248, -1, 1.5, "1" }) do
+        local tb = base(); tb.meta.up_dev_id = bad
+        expect_reject("rule15: meta.up_dev_id=" .. tostring(bad) .. " 拒绝", tb, "rule15", REAL)
+
+        local tp = base(); tp.points[1].up_dev_id = bad
+        expect_reject("rule15: point.up_dev_id=" .. tostring(bad) .. " 拒绝", tp, "rule15", REAL)
+    end
+end
+
 -- ===== 汇总 =====
 print("")
 if fail == 0 then

@@ -127,5 +127,21 @@ rt.store.write_down("temp", { 653 }, 0)
 check("从站 240 可读", decode_f32(rt.read(240, 4, 4800, 2), 25.3))
 check("从站 1 不应答 -> 0x02", select(2, rt.read(1, 4, 4800, 2)) == 0x02)
 
+-- ============================================================
+-- 7. MQTT 设备号（d 的 key）= up_dev_id = 1，与下行 dev=17 解耦
+-- ============================================================
+local ds = require "data_src"
+rt.init(raw, { meter_index = 1, up_slave_addr = 1, clock = os.time })
+rt.store.write_down("temp", { 653 }, 0)
+
+check("点表声明 up_dev_id = 1", rt.model.meta.up_dev_id == 1, rt.model.meta.up_dev_id)
+check("data_src 设备号 = 1（不是 17）", ds.dev_of(rt.get_point("temp")) == 1,
+      ds.dev_of(rt.get_point("temp")))
+local pv = ds.point_values()
+check("上报载荷 dev_id = 1", pv[1] and pv[1].dev_id == 1, pv[1] and pv[1].dev_id)
+check("has_tag(1,'temp') = true", ds.has_tag(1, "temp") == true)
+check("has_tag(17,'temp') = false（17 不进 MQTT）", ds.has_tag(17, "temp") == false)
+check("slot_of(1,'temp') 可查", ds.slot_of(1, "temp") ~= nil)
+
 print(string.format("\n===== %s: %d/%d =====", fail == 0 and "ALL PASS" or "HAS FAIL", pass, pass + fail))
 if fail > 0 then os.exit(1) end

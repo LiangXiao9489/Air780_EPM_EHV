@@ -140,6 +140,7 @@ function _M.init(pt, opts)
              "上行条目=" .. tostring(idx.entry_count),
              "meter_index=" .. meter_index,
              "up_dev=" .. up_dev,
+             "MQTT设备号=" .. tostring(model.meta.up_dev_id or "(随下行dev)"),
              "轮询块=" .. #collector.blocks())
     return true
 end

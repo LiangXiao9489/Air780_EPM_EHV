@@ -19,7 +19,7 @@
 与 EPM 的 2~99 号表（modbus_rtu）的唯一差别：
   下行不走 485 轮询，而是本机 GPIO —— downlink.kind = "local_gpio"
     ch      ：通道号（DI 取 di.get(ch)，DO 取 do.get/set(ch)，均为 1 基）
-    dev     ：MQTT 设备号，固定 240（与旧点表一致）
+    dev     ：本机 IO 的内部设备标签，固定 240（不参与 MQTT，见下面 up_dev_id）
     type    ：bool（一个 GPIO 通道 = 1 位）
   采集由 sampler 读本机 GPIO 后调用 collector 写入缓存，写入由 main 注册的
   local_gpio writer 落到 do.set，其余管线（上行视图 / MQTT / 上报）与 EPM 完全相同。
@@ -31,8 +31,9 @@
 return {
     meta = {
         protocol_version = "EHV_circulating_pump_1.0.0", -- 仅说明
-        slave_dev        = { 240 },                     -- 下行设备号 / MQTT 设备 id
-        up_slave_addr    = 240,                         -- 上行从站地址默认值（站点配置 up_slave_addr 可覆盖）
+        slave_dev        = { 240 },                     -- 本机 IO 设备标签（不参与 MQTT）
+        up_dev_id        = 1,                           -- MQTT 报文 d 的 key（一网关一设备，恒为 1）
+        up_slave_addr    = 240,                         -- 上位机访问网关的从站地址默认值（站点配置可覆盖）
         up_base          = { ["di"] = 0, ["do"] = 0 },  -- 按区上行基址（PDU）
     },
 

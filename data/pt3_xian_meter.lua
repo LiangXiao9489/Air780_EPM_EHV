@@ -20,6 +20,7 @@
 return {
     meta = {
         protocol_version = "EPM_meter_3.0.0",
+        up_dev_id        = 1,                 -- MQTT 报文 d 的 key（与下行从机地址解耦）
         up_base          = 6400,              -- 上位机规划区起始（PDU，对应 46401）
         up_slave_addr    = 1,                 -- 兜底上行从站地址（site_cfg 优先）
         stride           = 100,               -- 同类设备每台步进

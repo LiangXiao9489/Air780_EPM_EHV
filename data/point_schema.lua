@@ -27,6 +27,7 @@ up_slave_addr 等在 step3 地址展开时才介入）。任一规则不过 → 
   rule11 同一 (dev,fc) 下行地址区间不重叠；local_gpio 同方向同 ch 不重复
   rule13 downlink.rw 与 view.dir 一致：下行只读点不允许出现在 dir 含 w 的视图
   rule14 若显式声明 count，必须与 type 推导出的一致（v1 推荐不写）
+  rule15 meta.up_dev_id 若声明，必须是 1~247 的整数（缺省补 1）
 ]]
 local codec = require "mb_codec"
 
@@ -115,6 +116,23 @@ function _M.load(raw, opts)
         return nil, "点表缺少非空 points 数组"
     end
 
+    -- 上行设备号（MQTT 报文的 d key）：与下行从机地址刻意解耦
+    --   meta.up_dev_id   ：整表默认值（写在点表里，平台不可改）
+    --   point.up_dev_id  ：单点覆盖，仅「一网关多设备」时使用
+    --   都不写时兜底为 downlink.dev（pt2~5 正好等于 1，行为不变）
+    local function valid_up_dev(u, where)
+        if u == nil then return true end
+        if type(u) ~= "number" or u ~= math.floor(u) or u < 1 or u > 247 then
+            return false, string.format("rule15: %s.up_dev_id 非法: %s（应为 1~247 整数）",
+                                        where, tostring(u))
+        end
+        return true
+    end
+
+    local meta = raw.meta or {}
+    local ok_u, err_u = valid_up_dev(meta.up_dev_id, "meta")
+    if not ok_u then return nil, err_u end
+
     -- 第一轮：建 id 索引 + rule1 唯一性 + rule2 值源结构
     local by_id = {}
     local points = {}
@@ -149,8 +167,12 @@ function _M.load(raw, opts)
             strategy = rp.strategy,
             args = rp.args,
             views = rp.views,
+            up_dev_id = rp.up_dev_id,   -- 单点覆盖（仅一网关多设备时使用）
             _raw = rp,
         }
+        local ok_p, err_p = valid_up_dev(p.up_dev_id, "点 " .. id)
+        if not ok_p then return nil, err_p end
+
         by_id[id] = p
         points[#points + 1] = p
     end
@@ -347,7 +369,7 @@ function _M.load(raw, opts)
     end
 
     return {
-        meta = raw.meta or {},
+        meta = meta,
         points = points,
         by_id = by_id,
         downlinks = downlinks,

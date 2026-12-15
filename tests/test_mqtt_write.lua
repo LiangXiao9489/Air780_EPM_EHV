@@ -216,8 +216,9 @@ do
     local raw = {
         meta = { up_base = 6400 },
         points = {
-            { id = "d1_ua", downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "rw" } },
-            { id = "d2_ua", downlink = { dev = 2, fc = 3, addr = 0x00, type = "u16", rw = "rw" } },
+            -- 一网关多设备：用单点 up_dev_id 指定各自的 MQTT 设备号
+            { id = "d1_ua", up_dev_id = 1, downlink = { dev = 1, fc = 3, addr = 0x00, type = "u16", rw = "rw" } },
+            { id = "d2_ua", up_dev_id = 2, downlink = { dev = 2, fc = 3, addr = 0x00, type = "u16", rw = "rw" } },
         },
     }
     setup(raw)

@@ -24,6 +24,7 @@ return {
     meta = {
         protocol_version = "EPM_heat_pump_2.0.0",
         slave_dev        = { 1 },
+        up_dev_id        = 1,                 -- MQTT 报文 d 的 key（与下行从机地址解耦）
         up_base          = { ["do"] = 3200, ["di"] = 3200, ["ai"] = 0, ["ao"] = 1600 },
         port_override    = {
             u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" },
