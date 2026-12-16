@@ -421,6 +421,7 @@ function _M.decode_request(adu)
 
     if is_read_fc(fc) then
         if #adu < 8 then return nil, _M.ERR_FRAME_SHORT end
+        if #adu > 8 then return nil, _M.ERR_BYTECOUNT end
         req.addr = _M.unpack_u16(adu, 3)
         req.qty  = _M.unpack_u16(adu, 5)
         if req.qty < 1 or req.qty > (is_bit_fc(fc) and _M.MAX_READ_BITS or _M.MAX_READ_REGS) then
@@ -429,6 +430,7 @@ function _M.decode_request(adu)
 
     elseif fc == 0x05 or fc == 0x06 then
         if #adu < 8 then return nil, _M.ERR_FRAME_SHORT end
+        if #adu > 8 then return nil, _M.ERR_BYTECOUNT end
         req.addr  = _M.unpack_u16(adu, 3)
         req.value = _M.unpack_u16(adu, 5)
         if fc == 0x05 and req.value ~= 0xFF00 and req.value ~= 0x0000 then
@@ -451,6 +453,7 @@ function _M.decode_request(adu)
             return nil, _M.ERR_FRAME_SHORT
         end
 
+        if #adu > 9 + req.byte_count then return nil, _M.ERR_BYTECOUNT end
         req.values = {}
         if fc == 0x0F then
             for i = 1, req.qty do
@@ -499,6 +502,7 @@ function _M.decode_response(adu, req_fc)
     -- 异常响应：功能码最高位置 1，第 3 字节是异常码
     if (fc_raw & 0x80) ~= 0 then
         if #adu < 5 then return nil, _M.ERR_FRAME_SHORT end
+        if #adu > 5 then return nil, _M.ERR_BYTECOUNT end
         resp.is_exception   = true
         resp.exception_code = adu:byte(3)
         if resp.exception_code < 1 or resp.exception_code > 0x0B then
@@ -517,7 +521,9 @@ function _M.decode_response(adu, req_fc)
     if is_read_fc(fc) then
         if #adu < 5 then return nil, _M.ERR_FRAME_SHORT end
         resp.byte_count = adu:byte(3)
-        if #adu < 3 + resp.byte_count + 2 then
+        if #adu ~= 5 + resp.byte_count or resp.byte_count == 0
+            or resp.byte_count > 250
+            or (not is_bit_fc(fc) and resp.byte_count % 2 ~= 0) then
             return nil, _M.ERR_BYTECOUNT
         end
         resp.bytes = {}
@@ -544,11 +550,13 @@ function _M.decode_response(adu, req_fc)
 
     elseif fc == 0x05 or fc == 0x06 then
         if #adu < 8 then return nil, _M.ERR_FRAME_SHORT end
+        if #adu > 8 then return nil, _M.ERR_BYTECOUNT end
         resp.addr  = _M.unpack_u16(adu, 3)
         resp.value = _M.unpack_u16(adu, 5)
 
     elseif fc == 0x0F or fc == 0x10 then
         if #adu < 8 then return nil, _M.ERR_FRAME_SHORT end
+        if #adu > 8 then return nil, _M.ERR_BYTECOUNT end
         resp.addr = _M.unpack_u16(adu, 3)
         resp.qty  = _M.unpack_u16(adu, 5)
 
@@ -654,6 +662,7 @@ function _M.decode_exception(adu)
     if type(adu) ~= "string" or #adu < 5 then
         return nil, _M.ERR_FRAME_SHORT
     end
+    if #adu > 5 then return nil, _M.ERR_BYTECOUNT end
     if not _M.adu_check_crc(adu) then
         return nil, _M.ERR_CRC
     end
