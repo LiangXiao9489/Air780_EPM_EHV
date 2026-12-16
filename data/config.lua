@@ -21,6 +21,8 @@
   get(key)              读参数：文件缺这个 key 时按 站点默认 / 本板默认 回退
   has(key)              该 key 是否被显式设置过（文件里是否存在）
   set(key, val)         改内存 + 立刻落盘到对应文件
+  set_many(tbl)         批量改业务参数，只落盘一次
+  bind_port_params(meta) 换表即覆写：按点表生效值整组写串口参数（仅 u1 等下行口）
   all()                 返回合并后的完整配置（只读）
   defaults()            返回本板默认值表（调试用）
   factory_reset()       删除 gateway 文件（保留 site 文件）+ 重启
@@ -240,6 +242,60 @@ function _M.set(key, val)
         cfg[key] = val
         save_to(CONFIG_PATH, cfg)
     end
+end
+
+-- 批量写业务参数：改内存后只落盘一次
+-- 逐 key 调 set() 会连续写 4~8 次文件，中途掉电可能留下"波特率已改、停止位未改"的半套参数
+function _M.set_many(tbl)
+    local n = 0
+    for k, v in pairs(tbl) do
+        cfg[k] = v
+        n = n + 1
+    end
+    if n > 0 then save_to(CONFIG_PATH, cfg) end
+    return n
+end
+
+-- ============================================================
+-- 点表串口参数绑定（换表即覆写）
+-- ============================================================
+-- 语义：点表编号变更时，把该点表自带的串口参数全量写进 gateway 文件并落盘，
+--       之后现场手动改 uX_* 会一直保留，直到下一次换表再被整组覆盖。
+-- 覆盖范围：u1（下行设备口）+ 点表 port_override 里显式出现的其它端口。
+--           u2（上位机从站口）不在范围内：上位机波特率由现场决定，不能跟着点表跑。
+-- 生效值：port_override[field] 或 profile 默认——缺什么补什么，保证四字段全量，
+--         避免从 pt5(2400) 换到没有 port_override 的 pt6 时残留 2400。
+-- 返回：生效值真正发生变化的 key 列表（供 /s2 change 上报），没变化返回空表
+function _M.bind_port_params(meta)
+    local ov = (meta and meta.port_override) or {}
+
+    -- 目标端口集合
+    local targets = { u1 = true }
+    for name in pairs(ov) do targets[name] = true end
+
+    local vals    = {}
+    local changed = {}
+
+    for name in pairs(targets) do
+        local p = profile.ports[name]
+        if p and p.enabled then
+            local o = ov[name] or {}
+            for _, field in ipairs({ "baudrate", "databits", "stopbits", "parity" }) do
+                local key = name .. "_" .. field
+                local v   = o[field]
+                if v == nil then v = p[field] end
+                if v ~= nil then
+                    -- 与"当前生效值"比较：没有显式 key 时生效值是 profile 默认，
+                    -- 这样从干净设备选 pt5 也能识别出 baudrate 由 9600 变成 2400
+                    if _M.get(key) ~= v then changed[#changed + 1] = key end
+                    vals[key] = v
+                end
+            end
+        end
+    end
+
+    _M.set_many(vals)
+    return changed
 end
 
 -- 返回合并后的完整配置（调用方只读）

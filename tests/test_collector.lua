@@ -41,26 +41,53 @@ local function setup(raw, opts)
 end
 
 -- ============================================================
--- 1. 表 3 实际分组
+-- 1. 真实点表的轮询分组：表 4（6 点位，12 寄存器，4 块）
+--    覆盖"连续地址合并"与"跨缺口分块"两种情形
+-- ============================================================
+do
+    local PT4 = require "pt4_heat_meter"
+    setup(PT4)
+    local blocks = collector.blocks()
+    check("表4 轮询块 = 4", #blocks == 4, "got " .. #blocks)
+
+    -- 0x01~0x04：flow(0x01) + heat_flow(0x03) 连续，合并成一块
+    local b1 = blocks[1]
+    check("block1 dev=1 fc=3 start=0x01", b1.dev == 1 and b1.fc == 3 and b1.start == 0x01)
+    check("block1 qty = 4 (0x01..0x04)", b1.qty == 4, "got " .. tostring(b1.qty))
+    check("block1 含 2 个点位", #b1.points == 2, "got " .. #b1.points)
+
+    -- 0x19 / 0x1D 各自独立成块
+    local b2, b3 = blocks[2], blocks[3]
+    check("block2 start=0x19 qty=2", b2.start == 0x19 and b2.qty == 2,
+        string.format("start=0x%02X qty=%d", b2.start, b2.qty))
+    check("block3 start=0x1D qty=2", b3.start == 0x1D and b3.qty == 2,
+        string.format("start=0x%02X qty=%d", b3.start, b3.qty))
+
+    -- 0x21~0x24：供水温度 + 回水温度连续，合并成一块
+    local b4 = blocks[4]
+    check("block4 start=0x21 qty=4", b4.start == 0x21 and b4.qty == 4,
+        string.format("start=0x%02X qty=%d", b4.start, b4.qty))
+    check("block4 含 2 个点位", #b4.points == 2, "got " .. #b4.points)
+
+    local sum = 0
+    for _, b in ipairs(blocks) do sum = sum + b.qty end
+    check("轮询寄存器总数 = 12", sum == 12, sum)
+end
+
+-- ============================================================
+-- 1b. 表 3（精简后 3 个下行地址）：缺口分块 + 电能连续合并 + 派生点不进轮询
 -- ============================================================
 do
     local PT3 = require "pt3_xian_meter"
     setup(PT3)
     local blocks = collector.blocks()
-    check("表3 轮询块 = 2（0x00-0x24 连续段 + 0x27-0x28 倍率）", #blocks == 2,
-        "got " .. #blocks)
+    check("表3 轮询块 = 2", #blocks == 2, "got " .. #blocks)
 
-    -- 第一块：0x00 起，连续覆盖到 0x24（含电能 4 点）
-    local b1 = blocks[1]
-    check("block1 dev=1 fc=3 start=0x00", b1.dev == 1 and b1.fc == 3 and b1.start == 0x00)
-    check("block1 qty = 37 (0x00..0x24)", b1.qty == 37, "got " .. tostring(b1.qty))
-    check("block1 含 33 个点位", #b1.points == 33, "got " .. #b1.points)
-
-    -- 0x27/0x28 连续，1 块 2 寄存器
-    local b2 = blocks[2]
-    check("block2 start=0x27 qty=2", b2.start == 0x27 and b2.qty == 2,
-        "start=" .. tostring(b2.start) .. " qty=" .. tostring(b2.qty))
-    check("block2 含 pt/ct", #b2.points == 2)
+    check("表3 block1 start=0x07 qty=1", blocks[1].start == 0x07 and blocks[1].qty == 1,
+        string.format("start=0x%02X qty=%d", blocks[1].start, blocks[1].qty))
+    check("表3 block2 start=0x1D qty=4（正/反向电能连续合并）",
+        blocks[2].start == 0x1D and blocks[2].qty == 4,
+        string.format("start=0x%02X qty=%d", blocks[2].start, blocks[2].qty))
 
     check("派生点不进轮询", (function()
         for _, b in ipairs(blocks) do

@@ -36,18 +36,20 @@ check("nil 不是新格式", rt.is_new(nil) == false)
 local ok, err = rt.init(PT3, { meter_index = 1, up_slave_addr = 1, clock = os.time })
 check("runtime_v2 装配成功", ok == true, err)
 check("ready 标记", rt.ready == true)
-check("点位 37", #rt.model.points == 37)
+check("点位 5", #rt.model.points == 5)
 check("轮询块 2", #rt.poll_blocks() == 2, "got " .. #rt.poll_blocks())
 
 -- 3. 采集 -> 缓存 -> 上位机读
-local b1 = rt.poll_blocks()[1]
-local words = {}
-for i = 1, b1.qty do words[i] = 0 end
--- p 在 offset 7（addr 0x07 - 0x00），设 -1234 = 0xFB2E
-words[8] = 0xFB2E
--- 电能 offset 29..30 = 0x1D,0x1E = 0x0001,0x0000 -> 65536
-words[30], words[31] = 0x0001, 0x0000
-rt.on_poll(b1, words, 0)
+-- 块按起始地址取：0x07（p，1 寄存器）、0x1D（正/反向电能连续，4 寄存器）
+local blk_p, blk_e
+for _, b in ipairs(rt.poll_blocks()) do
+    if b.start == 0x07 then blk_p = b
+    elseif b.start == 0x1D then blk_e = b end
+end
+check("块 0x07 与 0x1D 均存在", blk_p ~= nil and blk_e ~= nil)
+
+rt.on_poll(blk_p, { 0xFB2E }, 0)                      -- p = -1234（倒送）
+rt.on_poll(blk_e, { 0x0001, 0x0000, 0x0000, 0x0000 }, 0)  -- 正向电能 65536
 
 check("MQTT 读 p = -1234", rt.get("p") == -1234, "got " .. tostring(rt.get("p")))
 local wf = rt.read(1, 3, 6404, 2)
@@ -61,7 +63,7 @@ local ve = we and codec.decode("f32", we, { order = "ABCD" })
 check("上位机读电能 52428.8", ve ~= nil and math.abs(ve - 52428.8) < 0.01, "got " .. tostring(ve))
 
 -- 4. 表3 全只读：MQTT 写应被拒
-local wok, reason = rt.mqtt_set(1, "ua", 220)
+local wok, reason = rt.mqtt_set(1, "energy_forward_active", 220)
 check("表3 MQTT 写只读点被拒", wok == false and reason == "readonly", "reason=" .. tostring(reason))
 check("未知 tag", (rt.mqtt_set(1, "nope", 1)) == false)
 

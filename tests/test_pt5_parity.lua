@@ -22,37 +22,21 @@ local function check(name, cond, detail)
     end
 end
 
--- 旧表 5 的 35 个点位（顺序 / 下行地址 / 类型 / 字数 / 上行偏移）
+-- 表 5 保留的 5 个点位（顺序 / 下行地址 / 类型 / 字数 / 上行偏移）
+-- 2026.12.15 按上位机协议精简：只保留 4 个上行参数 + 派生源 p，
+-- 原有分相电压电流、分相功率、无功/视在、功率因数、频率、参数区等仅采集点已删除。
 local GOLDEN = {
     { "energy_forward_active",  0x000A, "u32", 2, 0  },
     { "energy_reverse_active",  0x0014, "u32", 2, 2  },
     { "p",                      0x0309, "i16", 1, nil },
     { "p_forward",              nil,    "u32", 2, 4  },
     { "p_reverse",              nil,    "u32", 2, 6  },
-    { "energy_combine_active",  0x0000, "u32", 2, nil },
-    { "energy_reactive",        0x0186, "u32", 2, nil },
-    { "ua", 0x0300, "u16", 1, nil }, { "ub", 0x0301, "u16", 1, nil }, { "uc", 0x0302, "u16", 1, nil },
-    { "ia", 0x0303, "u16", 1, nil }, { "ib", 0x0304, "u16", 1, nil }, { "ic", 0x0305, "u16", 1, nil },
-    { "pa", 0x0306, "i16", 1, nil }, { "pb", 0x0307, "i16", 1, nil }, { "pc", 0x0308, "i16", 1, nil },
-    { "qa", 0x030A, "i16", 1, nil }, { "qb", 0x030B, "i16", 1, nil }, { "qc", 0x030C, "i16", 1, nil },
-    { "q",  0x030D, "i16", 1, nil },
-    { "sa", 0x030E, "u16", 1, nil }, { "sb", 0x030F, "u16", 1, nil }, { "sc", 0x0310, "u16", 1, nil },
-    { "s",  0x0311, "u16", 1, nil },
-    { "pfa", 0x0312, "i16", 1, nil }, { "pfb", 0x0313, "i16", 1, nil },
-    { "pfc", 0x0314, "i16", 1, nil }, { "pf", 0x0315, "i16", 1, nil },
-    { "freq", 0x0316, "u16", 1, nil },
-    { "comm_baudrate", 0x0404, "u16", 1, nil },
-    { "screen_time",   0x0405, "u16", 1, nil },
-    { "comm_addr",     0x0406, "u16", 1, nil },
-    { "meter_const",   0x0407, "u16", 1, nil },
-    { "meter_status",  0x0408, "u16", 1, nil },
-    { "max_demand",    0x0600, "u16", 1, nil },
 }
 
 local raw = require "pt5_dtsu6606"
 local model, err = schema.load(raw, { strategies = require("strategy_registry") })
 check("schema.load 通过", model ~= nil, err)
-check("点位总数 = 35", model and #model.points == 35, model and #model.points)
+check("点位总数 = 5", model and #model.points == 5, model and #model.points)
 check("上行视图数 = 4", model and #model.views == 4, model and #model.views)
 
 local order_ok, addr_ok = true, true
@@ -79,17 +63,17 @@ for i, g in ipairs(GOLDEN) do
     end
 end
 check("点位顺序与旧表一致", order_ok)
-check("35 点下行/上行配置全部一致", addr_ok)
+check("5 点下行/上行配置全部一致", addr_ok)
 
 -- ---------- 装配与轮询块 ----------
 local ok, e2 = rt.init(raw, { meter_index = 1, up_slave_addr = 1, clock = os.time })
 check("runtime 装配成功", ok == true, e2)
 local blocks = collector.blocks(model)
--- 0x0000 / 0x000A / 0x0014 / 0x0186 / 0x0300~0x0316(23) / 0x0404~0x0408(5) / 0x0600
-check("轮询块数 = 7", #blocks == 7, #blocks)
+-- 0x000A / 0x0014 / 0x0309 三段互不连续，各成一块
+check("轮询块数 = 3", #blocks == 3, #blocks)
 local sum = 0
 for _, b in ipairs(blocks) do sum = sum + b.qty end
-check("轮询寄存器总数 = 37", sum == 37, sum)
+check("轮询寄存器总数 = 5", sum == 5, sum)
 
 -- ---------- 电能原值透传（u32 高位在前）----------
 rt.store.write_down("energy_forward_active", { 0x0001, 0xE240 }, 0)  -- 123456
@@ -135,8 +119,8 @@ check("只读拒写 0x02", select(2, rt.write(1, 3, 6400, { 1, 2 })) == 0x02)
 check("未映射 0x02", select(2, rt.read(1, 3, 6410, 1)) == 0x02)
 
 -- ---------- i16 负值采集 ----------
-rt.store.write_down("pa", { 0xFFF6 }, 0)   -- -10
-check("i16 负值带符号", select(1, rt.get("pa")) == -10, select(1, rt.get("pa")))
+rt.store.write_down("p", { 0xFFF6 }, 0)   -- -10
+check("i16 负值带符号", select(1, rt.get("p")) == -10, select(1, rt.get("p")))
 
 print(string.format("\n===== %s: %d/%d =====", fail == 0 and "ALL PASS" or "HAS FAIL", pass, pass + fail))
 if fail > 0 then os.exit(1) end

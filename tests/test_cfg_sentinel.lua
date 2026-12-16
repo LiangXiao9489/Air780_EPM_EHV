@@ -6,7 +6,7 @@
 @date    2026.12.14
 @usage   lua tests/test_cfg_sentinel.lua
 ]]
-package.path = "./?.lua;./data/?.lua;./board/?.lua;./wireless/mqtt/?.lua;./wireless/mqtt/protocol/?.lua;" .. package.path
+package.path = "./?.lua;./data/?.lua;./board/?.lua;./pt/?.lua;./wireless/mqtt/?.lua;./wireless/mqtt/protocol/?.lua;" .. package.path
 
 -- ===== 设备环境桩 =====
 log     = { info = function() end, warn = function() end, error = function() end, debug = function() end }
@@ -38,6 +38,8 @@ local config_stub = {
     get = function(k) return cfg_mem[k] end,
     set = function(k, v) cfg_mem[k] = v end,
     has = function() return false end,
+    -- 换表即覆写的落盘逻辑在 test_port_bind.lua 单独验证，这里只关心 set 校验
+    bind_port_params = function() return {} end,
 }
 package.preload["config"] = function() return config_stub end
 

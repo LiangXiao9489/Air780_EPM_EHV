@@ -3,8 +3,11 @@
 @summary 3 号点表迁移一致性验证：新格式表 vs 旧 EPM_TABLES[3] 金标准
 @usage   在工程根目录执行：lua tests/test_pt3_parity.lua
 
-金标准（GOLDEN）逐项抄自已废弃的旧点表（原 point_table.lua 中的 EPM_TABLES[3]），
-任何一项不一致都说明迁移引入了回归。
+金标准（GOLDEN）抄自旧点表（原 point_table.lua 中的 EPM_TABLES[3]）里**仍然保留**的点位。
+2026.12.15 点表按上位机协议精简为 4 个上行参数（正向/反向有功电能、正向/反向有功功率），
+派生源 p 保留，其余无上行视图的仅采集点（相电压/电流、分相功率、无功、视在、功率因数、
+线电压、频率、正反向无功电能、PT/CT 倍率）已全部删除。
+因此金标准只保留下列 5 项，这 5 项必须与旧表逐项一致。
 ]]
 if package and package.path then
     local arg0 = (arg and arg[0]) or ""
@@ -43,24 +46,11 @@ end
 -- 金标准：{ tag, s_addr, data_type, reg_count, n_addr(或 nil) }
 -- ============================================================
 local GOLDEN = {
-    { "ua", 0x00, "u16", 1 }, { "ub", 0x01, "u16", 1 }, { "uc", 0x02, "u16", 1 },
-    { "ia", 0x03, "u16", 1 }, { "ib", 0x04, "u16", 1 }, { "ic", 0x05, "u16", 1 },
-    { "in", 0x06, "u16", 1 },
-    { "p",  0x07, "i16", 1 }, { "pa", 0x08, "i16", 1 }, { "pb", 0x09, "i16", 1 },
-    { "pc", 0x0A, "i16", 1 }, { "q",  0x0B, "i16", 1 }, { "qa", 0x0C, "i16", 1 },
-    { "qb", 0x0D, "i16", 1 }, { "qc", 0x0E, "i16", 1 }, { "s",  0x0F, "i16", 1 },
-    { "sa", 0x10, "i16", 1 }, { "sb", 0x11, "i16", 1 }, { "sc", 0x12, "i16", 1 },
-    { "pf", 0x13, "i16", 1 }, { "pfa", 0x14, "i16", 1 }, { "pfb", 0x15, "i16", 1 },
-    { "pfc", 0x16, "i16", 1 },
-    { "uab", 0x17, "u16", 1 }, { "ubc", 0x18, "u16", 1 }, { "uca", 0x19, "u16", 1 },
-    { "fa", 0x1A, "u16", 1 }, { "fb", 0x1B, "u16", 1 }, { "fc", 0x1C, "u16", 1 },
-    { "energy_forward_active", 0x1D, "u32", 2, 0 },
-    { "energy_reverse_active", 0x1F, "u32", 2, 2 },
-    { "energy_forward_reactive", 0x21, "u32", 2 },
-    { "energy_reverse_reactive", 0x23, "u32", 2 },
-    { "pt", 0x27, "u16", 1 }, { "ct", 0x28, "u16", 1 },
-    { "p_forward", nil, nil, nil, 4 },
-    { "p_reverse", nil, nil, nil, 6 },
+    { "p",                      0x07, "i16", 1, nil },
+    { "energy_forward_active",  0x1D, "u32", 2, 0   },
+    { "energy_reverse_active",  0x1F, "u32", 2, 2   },
+    { "p_forward",              nil,  nil,   nil, 4 },
+    { "p_reverse",              nil,  nil,   nil, 6 },
 }
 
 -- ============================================================
@@ -72,8 +62,8 @@ if not model then
     print("FATAL: 点表校验失败，后续用例跳过")
 else
 
-    check("点位总数 = 37", #model.points == 37, "got " .. tostring(#model.points))
-    check("有下行绑定的点 = 35", #model.downlinks == 35, "got " .. tostring(#model.downlinks))
+    check("点位总数 = 5", #model.points == 5, "got " .. tostring(#model.points))
+    check("有下行绑定的点 = 3", #model.downlinks == 3, "got " .. tostring(#model.downlinks))
     check("上行视图数 = 4", #model.views == 4, "got " .. tostring(#model.views))
 
     -- 顺序与旧表一致（MQTT 上报顺序依赖）
@@ -111,7 +101,7 @@ else
             dl_ok = dl_ok + 1
         end
     end
-    check("35 个下行点地址/类型/字数全部一致", dl_bad == nil and dl_ok == 35,
+    check("3 个下行点地址/类型/字数全部一致", dl_bad == nil and dl_ok == 3,
         dl_bad or ("ok=" .. dl_ok))
 
     -- ============================================================
@@ -148,15 +138,15 @@ else
         end
         check("4 个上行点地址/类型全部一致", map_ok, map_bad)
 
-        -- 仅采集点不应出现在地址索引里
+        -- 派生源 p 只有下行地址、没有上行视图，不应占用上行地址
         local leak = 0
         for i = 6400, 6420 do
             local e = idx.lookup(1, 3, i)
-            if e and (e.point_id == "ua" or e.point_id == "pt" or e.point_id == "ct") then
+            if e and e.point_id == "p" then
                 leak = leak + 1
             end
         end
-        check("仅采集点不占用上行地址", leak == 0)
+        check("派生源 p 不占用上行地址", leak == 0)
 
         -- 倍率检查
         local eE = idx.lookup(1, 3, 6400)

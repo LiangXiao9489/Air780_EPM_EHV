@@ -22,24 +22,14 @@ local function check(name, cond, detail)
     end
 end
 
--- 旧表 4 的 18 个点位（顺序、下行地址、类型、字数、上行偏移）
+-- 表 4 的 6 个点位（顺序、下行地址、类型、字数、上行偏移）
+-- 2026.12.15 按上位机协议精简：只保留 6 个上位机需要的参数，
+-- 原有的流速/声速/正反向累积量整数与小数分量/瞬时量小数分量等 12 个仅采集点已删除。
 local GOLDEN = {
     { "flow",           0x01, "f32", 2, 6  },
     { "heat_flow",      0x03, "f32", 2, 2  },
-    { "velocity",       0x05, "f32", 2, nil},
-    { "sound_speed",    0x07, "f32", 2, nil},
-    { "flow_pos",       0x09, "u32", 2, nil},
-    { "flow_pos_frac",  0x0B, "f32", 2, nil},
-    { "flow_neg",       0x0D, "u32", 2, nil},
-    { "flow_neg_frac",  0x0F, "f32", 2, nil},
-    { "heat_pos",       0x11, "u32", 2, nil},
-    { "heat_pos_frac",  0x13, "f32", 2, nil},
-    { "heat_neg",       0x15, "u32", 2, nil},
-    { "heat_neg_frac",  0x17, "f32", 2, nil},
     { "flow_net",       0x19, "u32", 2, 4  },
-    { "flow_net_frac",  0x1B, "f32", 2, nil},
     { "heat_net",       0x1D, "u32", 2, 0  },
-    { "heat_net_frac",  0x1F, "f32", 2, nil},
     { "temp_supply",    0x21, "f32", 2, 10 },
     { "temp_return",    0x23, "f32", 2, 8  },
 }
@@ -48,7 +38,7 @@ local GOLDEN = {
 local raw = require "pt4_heat_meter"
 local model, err = schema.load(raw, { strategies = require("strategy_registry") })
 check("schema.load 通过", model ~= nil, err)
-check("点位总数 = 18", model and #model.points == 18, model and #model.points)
+check("点位总数 = 6", model and #model.points == 6, model and #model.points)
 check("上行视图数 = 6", model and #model.views == 6, model and #model.views)
 
 local order_ok, addr_ok = true, true
@@ -70,16 +60,26 @@ for i, g in ipairs(GOLDEN) do
     end
 end
 check("点位顺序与旧表一致", order_ok)
-check("18 点下行地址/类型/字数/上行偏移全部一致", addr_ok)
+check("6 点下行地址/类型/字数/上行偏移全部一致", addr_ok)
 
 -- ---------- 区间与轮询块 ----------
+-- 0x01~0x04（flow + heat_flow 连续）、0x19、0x1D、0x21~0x24（供水+回水连续）→ 4 块
 local ok, e2 = rt.init(raw, { meter_index = 1, up_slave_addr = 1, clock = os.time })
 check("runtime 装配成功", ok == true, e2)
 
 local blocks = collector.blocks(model)
-check("轮询块 = 1（0x01 起连续 36 个）", #blocks == 1, #blocks)
-check("块起始地址 = 0x01", blocks[1] and blocks[1].start == 0x01, blocks[1] and blocks[1].start)
-check("块寄存器数 = 36", blocks[1] and blocks[1].qty == 36, blocks[1] and blocks[1].qty)
+check("轮询块 = 4（两处连续段合并 + 两个独立地址）", #blocks == 4, #blocks)
+check("块1 起始 0x01 / 4 寄存器 / 2 点位",
+      blocks[1] and blocks[1].start == 0x01 and blocks[1].qty == 4 and #blocks[1].points == 2,
+      blocks[1] and (string.format("start=0x%02X qty=%d pts=%d",
+          blocks[1].start, blocks[1].qty, #blocks[1].points)))
+check("块4 起始 0x21 / 4 寄存器 / 2 点位",
+      blocks[4] and blocks[4].start == 0x21 and blocks[4].qty == 4 and #blocks[4].points == 2,
+      blocks[4] and (string.format("start=0x%02X qty=%d pts=%d",
+          blocks[4].start, blocks[4].qty, #blocks[4].points)))
+local sum = 0
+for _, b in ipairs(blocks) do sum = sum + b.qty end
+check("轮询寄存器总数 = 12", sum == 12, sum)
 
 -- ---------- 原值透传（关键回归） ----------
 -- u32 超过 2^24，若走语义值重编码会丢精度；透传必须逐字一致

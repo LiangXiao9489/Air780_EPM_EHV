@@ -30,19 +30,18 @@ assert(ok, err)
 rt.store.write_down("energy_forward_active", { 0x0001, 0xE240 }, 0)  -- 123456
 rt.store.write_down("energy_reverse_active", { 0x0000, 0xFF98 }, 0)  -- 65432
 rt.store.write_down("p", { 0x04D2 }, 0)                             -- 1234
-rt.store.write_down("ua", { 2200 }, 0)
-rt.store.write_down("pt", { 1 }, 0)
 
 check("ds.ready()", ds.ready() == true)
 
 -- ---------- point_values 载荷 ----------
+-- 表 3 已精简为 5 个点位：p / 正向反向电能 / 正向反向功率派生
 local pv = ds.point_values()
 local by = {}
 for _, p in ipairs(pv) do by[p.tag] = p end
 
-check("点位数量 = 37", #pv == 37, #pv)
-check("ua 语义值", by.ua and by.ua.values[1] == 2200, by.ua and by.ua.values[1])
-check("ua 单值载荷", by.ua and #by.ua.values == 1, by.ua and #by.ua.values)
+check("点位数量 = 5", #pv == 5, #pv)
+check("5 个 tag 全部上报", by.p and by.energy_forward_active and by.energy_reverse_active
+      and by.p_forward and by.p_reverse)
 
 -- 多寄存器点：values[1] 语义值 + values[2] 原始低字（与旧 store 载荷一致）
 check("电能 values[1] = 123456", by.energy_forward_active and by.energy_forward_active.values[1] == 123456,

@@ -37,6 +37,7 @@ local sender  = require "sender"
 local config  = require "config"
 local board   = require "board"
 local profile = board.profile
+local pt_index = require "pt_index"
 
 local cfg = {}
 
@@ -324,6 +325,23 @@ function cfg.on_set(dev_key, body)
                         changed[tag] = tostring(val)
                         -- 只有真的改了值才标记待重启：全量回写未变化的需重启参数时不误报
                         if meta.requires_reboot then pending_reboot = true end
+
+                        -- 换表即覆写（仅 EPM）：点表编号变更时，把该点表自带的串口参数
+                        -- 整组写进配置文件并落盘，之后现场手改的 uX_* 会一直保留到这里下次换表。
+                        -- 值没变（同一编号重发）不触发，避免冲掉现场手调过的参数；
+                        -- 9999 与未注册编号取不到模块，自然不覆写。
+                        if tag == "point_table_id" then
+                            local pt = pt_index.load(val)
+                            if pt and pt.meta then
+                                local bound = config.bind_port_params(pt.meta)
+                                for _, k in ipairs(bound) do
+                                    mtime[k] = now
+                                    changed[k] = tostring(config.get(k))
+                                end
+                                log.info("mqtt.cfg", "点表串口参数已覆写", "表=" .. tostring(val),
+                                         "变化字段=" .. #bound)
+                            end
+                        end
                     end
                     log.info("mqtt.cfg", "set 成功", tag, tostring(old) .. " -> " .. tostring(val))
                 end

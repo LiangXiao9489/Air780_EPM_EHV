@@ -38,7 +38,7 @@ else
 
     -- 3. 数据层：编号全局唯一且与板型绑定
     --    1 号 = EHV 专用（本机 4DI/4DO）；2~99 = EPM 专用（modbus 转 modbus）
-    --    号段允许不连续：以后新增点表只需加一个 elseif 分支（必须字面量 require）
+    --    号段允许不连续：新增点表只需在 pt_index.lua 里加一行（必须字面量 require）
     --    约定：点表编号无效只关闭「业务」（485/采集/从站/上报），
     --          绝不能顺带把网络/MQTT/OTA 关掉，否则现场无法远程恢复
     local pt, rt_v2, data_ok, data_reason
@@ -51,18 +51,9 @@ else
             -- 等待远程 /s2 下发 point_table_id 后重启恢复。绝不能因此关掉网络，否则变砖。
             data_ok = false
             data_reason = "出厂未配置点表（哨兵值 9999），已跳过 485 业务，等待远程下发 point_table_id 后重启恢复"
-        elseif cfg_pt_id == 2 then
-            pt = require "pt2_heat_pump"
-        elseif cfg_pt_id == 3 then
-            pt = require "pt3_xian_meter"
-        elseif cfg_pt_id == 4 then
-            pt = require "pt4_heat_meter"
-        elseif cfg_pt_id == 5 then
-            pt = require "pt5_dtsu6606"
-        elseif cfg_pt_id == 6 then
-            pt = require "pt6_temp_sensor"
-        elseif cfg_pt_id == 7 then
-            pt = require "pt7_cm530h"
+        else
+            local pt_index = require "pt_index"
+            pt = pt_index.load(cfg_pt_id)
         end
     else
         -- EHV 只认 1 号点表（本机 IO），其它编号一律不加载
