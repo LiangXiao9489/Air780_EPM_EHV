@@ -107,13 +107,29 @@ Air780_EPM_EHV/
 | Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | `240` |
 | 采数据源 | master.lua 轮询 u1 | sampler.lua 本地 |
 | store writer | write_through | do_write |
-| u1 串口 | profile 默认 9600/8N1；2/3/4 号点表 9600/8N1，5 号德力西由 `port_override` 绑定 2400/8N1 | — |
+| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4 号 9600/8N1，5 号 2400/8N1，7 号 9600/**8N2**（6 号无覆盖） | — |
 | report 数据源 | master 轮询填充 | sampler 填充 |
 | MQTT 设备 id | slave_dev = {1} → key="1" | 240 写死 |
 | 本地 IO | 无 | 4DI + 4DO（模拟 1 台循环泵：3DI + 1DO） |
 
-> port_override 是点表 meta 的可选字段，可写完整四参数（如 `{ u1 = { baudrate = 9600, databits = 8, stopbits = 1, parity = "N" } }`），在 `hardware.init()` 前调用 `hardware.set_port_override()` 挂入。
-> 优先级：用户在配置文件里显式设置过 > port_override > profile 默认；点表值只在内存生效，不写 `/gateway_cfg.json`。
+> `port_override` 是点表 meta 的可选字段，声明该型号从机的串口参数（如 `{ u1 = { baudrate = 2400, databits = 8, stopbits = 1, parity = "N" } }`），四个字段可以只写其中几个。
+
+### 3.2.1 换表即覆写（EPM，现行规则）
+
+**行为**
+
+- `/s2/${SN}` 下发 `point_table_id` 且**值真的发生变化**时，网关立刻按新点表把串口参数整组写进 `/gateway_cfg.json` 并落盘。
+- 目标值 = `port_override` 里声明的值，未声明的字段补 profile 默认值（**四字段全量**）。因此从 pt5(2400/8N1) 换到没有 `port_override` 的 pt6，u1 会回到 9600/8N1，不会残留上一张表的参数。
+- 覆写范围**只有 u1**（下行设备口）；某张点表若在 `port_override` 里显式声明了 u2，才会把 u2 一并覆写。u2 是上位机从站口，其波特率由现场决定，**绝不跟随点表**。
+- 覆写后平台读回的 `uX_*` 就是硬件实际运行值，变化项会随 `setack` 之后的 `change` 报文上报。
+- **同一编号重复下发不触发覆写**（值未变化）；9999（出厂未配置）与未注册编号也不触发。
+
+**运维规则**
+
+1. 手改的 `uX_*` 只在「点表编号不变」期间有效。一旦换表（编号真的变了），u1 四个参数会被新表整组覆盖，手改值不保留——这是设计预期。
+2. 同一编号重复下发是安全的，不会冲掉手改值。若想把某台设备的串口参数**强制恢复成点表预设值**，把它先改成别的有效编号、再改回目标编号，最后重启一次即可（两次下发 + 一次重启，不必恢复出厂）。
+3. 换表后必须再下发 `sys_action=reboot` 才生效（`point_table_id` 是重启生效参数）。
+4. 从老固件 OTA 升级上来的设备：若 `/gateway_cfg.json` 里残留了与当前 profile 默认不同的串口键（典型是旧版 `u1_stopbits=2`），该键会压制点表值，表现为"换表后串口没变"。执行一次规则 2 的「改成别的再改回」即可清掉，不必恢复出厂。
 
 ---
 
@@ -123,8 +139,8 @@ Air780_EPM_EHV/
 
 - 从站应答 **统一走 u2**（EPM 从站口 / EHV 唯一启用的口）；
 - EPM 主站轮询走 u1；
-- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1；
-- 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），显式改过则优先于点表值并落盘，重启生效；恢复出厂后回到点表/profile 值。
+- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1，7 号日业变频器绑定 9600/8/**N/2**；
+- 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），落盘、重启生效；**换点表编号时 u1 会被新点表整组覆写**（见 3.2.1），手改值不跨表保留。
 
 ### 4.2 点表 schema
 
@@ -152,13 +168,15 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 
 | point_table_id | 点表 | meta.protocol_version | 说明 |
 | --- | --- | --- | --- |
-| 1 | 测试点表 | `EPM_test_1.0.0` | something1 / coilDemo …（调试用） |
 | 2 | 热泵点表 | `EPM_heat_pump_2.0.0` | 邦普热泵 15 源点 + 5 个上行 Real 派生点，四段分区 |
-| 3 | 电表点表 | `EPM_meter_2.0.0` | 西安智能电表（FC03 只读，上行 4 点 REAL kW/kWh） |
-| 4 | 热表点表 | `EPM_heat_meter_2.0.0` | 超声波热表（FC03 只读，REAL4/LONG，上行映射 6 点） |
-| 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，上行映射 4 点，含 2 个派生点） |
+| 3 | 西安电表点表 | `EPM_meter_3.0.0` | FC03 只读，仅 3 个下行地址（0x07/0x1D/0x1F），上行 4 点 f32 |
+| 4 | 热表点表 | `EPM_heat_meter_2.0.0` | FC03 只读，6 点 / 12 寄存器 / 4 个地址块，上行 6 点原值透传 |
+| 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，3 个下行地址，上行 4 点含 2 个派生点） |
+| 6 | 温度传感器点表 | `EPM_temp_sensor_1.0.0` | FC03 读 0x04D9，从站地址固定 0x11，`(raw-400)/10` |
+| 7 | 日业变频器点表 | `EPM_cm530h_1.0.0` | 9600/**8N2**，读运行频率 0x1002，只写通讯设定 0x9000 |
+| 9999 | 未配置 | — | 出厂哨兵值：不加载任何点表，只跑网络/MQTT/OTA，等待远程下发编号 |
 
-当前固件默认 `point_table_id = 3`（西安电表）；修改 `point_table_id` 后需重启生效。该参数存放在 `/site_cfg.json`（站点身份，恢复出厂保留）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+出厂默认 `point_table_id = 9999`（未配置）；有效值 **2~7**，修改后需重启生效。1 号归 EHV 专用（本机 IO），EPM 不可选。该参数存放在 `/site_cfg.json`（站点身份）；**换编号时会整组覆写 u1 串口参数**（见 3.2.1）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 
 ### 4.2.1 点表 meta 字段
 
@@ -602,12 +620,12 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | 文件 | 内容 | 恢复出厂 |
 | --- | --- | --- |
 | `/gateway_cfg.json` | 业务参数（串口、上报、MQTT 等） | 删除 |
-| `/site_cfg.json` | 站点身份（`point_table_id` / `up_slave_addr` / `meter_index`） | **保留** |
+| `/site_cfg.json` | 站点身份（`point_table_id` / `up_slave_addr` / `meter_index`） | **保留文件**；其中 `point_table_id` 重置为 9999，`up_slave_addr` / `meter_index` 保留 |
 
 `config.lua` 启动时：
 1. 读 `/gateway_cfg.json`：存在则加载，不存在则建**空文件**（不写默认值，保证点表/profile 默认能生效）；
-2. 读 `/site_cfg.json`：不存在则用默认值（1/1/1）创建；
-3. 读取参数时分层回退：**用户显式设置过 > 点表 port_override > profile 默认**；
+2. 读 `/site_cfg.json`：不存在则按板型默认值创建（EPM：`9999/1/1`；EHV：`up_slave_addr=240`、`meter_index=1`）；
+3. 读取参数时分层回退：**用户显式设置过 > 点表 port_override > profile 默认**；换表时的整组覆写（见 3.2.1）会把点表值写成"用户显式设置过"，因此正常运行期实际以配置文件为准，`port_override` 只在换表那一刻生效、并作为兜底；
 4. 旧版配置文件会自动迁移（删除与 profile 相同的串口键、把 `point_table_id` 搬到 site 文件）。
 
 ### 首次启动时的默认值
@@ -622,7 +640,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | change_check_sec | 5 |
 | report_real_enable | true |
 | report_change_enable | true |
-| point_table_id | 3（仅 EPM；1=测试 2=热泵 3=电表 4=热表 5=德力西） |
+| point_table_id | 9999（仅 EPM，出厂未配置哨兵值；2=热泵 3=西安电表 4=热表 5=德力西 6=温度传感器 7=日业变频器） |
 | up_slave_addr | 1（仅 EPM） |
 | meter_index | 1（仅 EPM） |
 | write_through_en / mqtt_do_en | true |
