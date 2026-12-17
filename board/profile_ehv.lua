@@ -5,7 +5,7 @@
 @date    2026.11.18
 @usage
 硬件依据（SW1004V-10 系列资源表 / Air780EHV 方案）：
-  RS4851        串口1   EN=GPIO23（本固件不使用）
+  RS4851        串口1   EN=GPIO23（下行问答口：轮询/写变频器）
   RS4852        串口2   EN=GPIO25（本固件用作 Modbus 从站）
   NET LED       GPIO27
   Reload 按键   GPIO26
@@ -49,11 +49,13 @@ return {
 
     ports = {
         u1 = {
-            -- 物理存在（RS4851 / EN=GPIO23），本固件不使用，避免与 u2 抢 GPIO25
-            uartid = 1, enabled = false,
+            -- 物理存在（RS4851 / EN=GPIO23）：下行问答口，接 CM530H 变频器
+            -- 方向脚 23 与 u2 的 25 是两条独立 GPIO，可同时启用
+            -- 串口参数默认 9600 8N1，实际由点表 meta.port_override 绑成 8N2
+            uartid = 1, enabled = true,
             en_pin = 23, en_level = 0, rs485_delay = 20000,
             baudrate = 9600, databits = 8, stopbits = 1, parity = "N",
-            clear_rx_on_send = false,
+            clear_rx_on_send = true,   -- 问答口：发送前清接收缓存
         },
         u2 = {
             uartid = 2, enabled = true,
