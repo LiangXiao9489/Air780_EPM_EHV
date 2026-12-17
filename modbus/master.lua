@@ -1,10 +1,11 @@
 --[[
 @module  master
-@summary Modbus 主站轮询任务（EPM 专用，走 u1 串口；新模型 runtime_v2 单栈）
+@summary Modbus 主站轮询任务（走 u1 串口；新模型 runtime_v2 单栈）
 @version 2.0
 @date    2026.12.12
 @usage
-仅在 EPM 板型下由 main 加载（EHV 没有主站链路，采集走 sampler）。
+EPM 与 EHV 共用：EPM 的 u1 接仪表/电表/热表，EHV 的 u1 接变频器。
+EHV 同时还有本机 GPIO 采集（sampler），两条链路互不影响。
 
 工作方式：
   1. 轮询块由 collector 在装配期算好（按 dev+功能码分组、连续地址合并），
