@@ -59,8 +59,7 @@ if _M.profile then
     end
     log.info("board", "本地IO=" .. (_M.profile.has_local_io and "DI/DO" or "无"),
              "LED=" .. tostring(_M.profile.led_pin),
-             "WDT=" .. tostring(_M.profile.wdt_pin),
-             "ADC=" .. tostring(_M.profile.adc_ch))
+             "WDT=" .. tostring(_M.profile.wdt_pin))
 end
 
 return _M

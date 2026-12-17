@@ -34,14 +34,8 @@ return {
     wdt_pin      = 28,
     reload_pin   = 30,
 
-    -- 电压采集
-    adc_ch       = 0,
-
     -- 能力开关
     has_local_io    = false,
-    di_pins         = nil,
-    do_pins         = nil,
-    do_en_pin       = nil,
 
     -- 写使能参数名：保持平台侧既有参数名不变
     write_enable_key = "write_through_en",

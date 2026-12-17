@@ -35,9 +35,6 @@ return {
     wdt_pin      = 28,
     reload_pin   = 26,
 
-    -- 电压采集
-    adc_ch       = 2,
-
     -- 能力开关
     has_local_io = true,
     di_pins      = { 36, 37, 38, 16 },   -- DI1 ~ DI4
