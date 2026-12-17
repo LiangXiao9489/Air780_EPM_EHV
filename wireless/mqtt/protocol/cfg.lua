@@ -130,13 +130,8 @@ local READONLY = {
 -- ============================================================
 -- 运行时状态
 -- ============================================================
--- 参数"生效时间"：本次启动时刻。上电时还没校时，读取时若发现是 2000 年
--- 就改用当前时间，避免把 946684800 这种假时间发给平台。
+-- 校时门限：/d2 主动上报前必须等系统时间同步
 local TIME_VALID_MIN = 1600000000
-local boot_ts = os.time()
-
--- 参数最后写入时间（不落盘，重启后回到 boot_ts）
-local mtime = {}
 
 -- 有待重启生效的参数（重启后自然清零）
 local pending_reboot = false
@@ -146,16 +141,6 @@ local last_error = ""
 -- 供外部模块（ota 等）写入失败原因
 function cfg.set_last_error(val)
     last_error = tostring(val or "")
-end
-
--- 参数时间：优先用写入时间；未写过或时间非法时退回当前时间
-local function param_ts(key)
-    local t = mtime[key] or boot_ts
-    if t < TIME_VALID_MIN then
-        local now = os.time()
-        if now >= TIME_VALID_MIN then return now end
-    end
-    return t
 end
 
 -- ============================================================
@@ -191,15 +176,11 @@ local function status_get(key)
 end
 
 -- ============================================================
--- 单个 tag 组装成 { q, t, v }（协议格式，值一律字符串）
--- 参数：生效时间 = 最后写入时间，未写过用本次启动时刻
--- 状态：采集时间 = 读取时刻
+-- 单个 tag 组装成 { v }（/d2 只上报值，不带 q/t）
 -- ============================================================
 local function tag_of(key)
     if REG[key] then
         return {
-            q = "1",
-            t = tostring(param_ts(key)),
             v = tostring(config.get(key)),
         }
     end
@@ -207,8 +188,6 @@ local function tag_of(key)
     local sv = status_get(key)
     if sv ~= nil then
         return {
-            q = "1",
-            t = tostring(os.time()),
             v = sv,
         }
     end
@@ -234,9 +213,9 @@ function cfg.on_call(dev_key, body)
         if item then
             result[key] = item
         else
-            -- 与设备 call 一致：拿不到的点位按质量差处理，不破坏 callack 结构
+            -- 拿不到的参数不破坏 callack 结构，只回一个空值
             log.warn("mqtt.cfg", "call 未知参数", key)
-            result[key] = { q = "0", t = tostring(os.time()), v = "0" }
+            result[key] = { v = "0" }
         end
     end
 
@@ -290,7 +269,6 @@ end
 -- 写成功后：先回 setack，再发一条 change（只含真正变化的 tag）
 -- ============================================================
 function cfg.on_set(dev_key, body)
-    local now = os.time()
     local changed = {}          -- tag -> 新值字符串
     local fail_tags = {}
     local not_found_tags = {}
@@ -320,7 +298,6 @@ function cfg.on_set(dev_key, body)
                 else
                     local old = config.get(tag)
                     config.set(tag, val)
-                    mtime[tag] = now
                     if tostring(old) ~= tostring(val) then
                         changed[tag] = tostring(val)
                         -- 只有真的改了值才标记待重启：全量回写未变化的需重启参数时不误报
@@ -335,7 +312,6 @@ function cfg.on_set(dev_key, body)
                             if pt and pt.meta then
                                 local bound = config.bind_port_params(pt.meta)
                                 for _, k in ipairs(bound) do
-                                    mtime[k] = now
                                     changed[k] = tostring(config.get(k))
                                 end
                                 log.info("mqtt.cfg", "点表串口参数已覆写", "表=" .. tostring(val),
@@ -361,9 +337,6 @@ function cfg.on_set(dev_key, body)
 
     -- 本次写入把"待重启"从 0 翻到 1：作为一条状态变化一并上报
     local reboot_flipped = (pending_reboot and not reboot_before)
-    if reboot_flipped then
-        mtime["sys_need_reboot"] = now
-    end
 
     -- 1. 先回 setack
     local r
@@ -383,11 +356,11 @@ function cfg.on_set(dev_key, body)
     local d = {}
     local n = 0
     for tag, v in pairs(changed) do
-        d[tag] = { q = "1", t = tostring(mtime[tag] or now), v = v }
+        d[tag] = { v = v }
         n = n + 1
     end
     if reboot_flipped then
-        d["sys_need_reboot"] = { q = "1", t = tostring(now), v = "1" }
+        d["sys_need_reboot"] = { v = "1" }
         n = n + 1
     end
 
