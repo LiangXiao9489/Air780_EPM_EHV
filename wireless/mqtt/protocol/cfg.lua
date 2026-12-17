@@ -82,9 +82,9 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "report_real_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 
 -- 站点身份，存 /site_cfg.json（恢复出厂保留），修改后重启生效
--- EPM：当前点表编号(point_table_id) + 网关对上位机地址(up_slave_addr) + 从机号(meter_index)
--- EHV：点表固定 1 号（只读展示）+ 网关对上位机地址(up_slave_addr，默认 240，可配)
---      不暴露 meter_index：EHV 没有"下行从机"，平台上的"从机号"一栏应为空
+-- EPM：点表编号(point_table_id) + 网关对上位机地址(up_slave_addr) + 台号(meter_index)
+-- EHV：点表固定 1 号（只读展示）+ 网关对上位机地址(up_slave_addr，默认 240) + 台号(meter_index)
+--      meter_index 只偏移上行地址（DI/DO/AI/AO 各区每台 +100），不改变频器下行从站号
 if board.is_epm then
     -- 1 号归 EHV 专用；EPM 允许写 2~99（已注册点表）或 9999（出厂未配置哨兵值，仅保活）
     -- allow_sentinel 让 9999 绕过 min/max 校验，其余越界值仍被拒绝
@@ -97,9 +97,12 @@ if board.is_epm then
     PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
 elseif board.is_ehv then
     REG.up_slave_addr = { type = "number", min = 1, max = 247, requires_reboot = true }
+    -- 一台网关一台循环泵：meter_index 决定上行四个区的地址偏移（每台 +100）
+    REG.meter_index   = { type = "number", min = 1, max = 32,  requires_reboot = true }
     -- point_table_id 不在 REG：由 status_get 以只读形式返回固定值 1
     PARAM_ORDER[#PARAM_ORDER + 1] = "point_table_id"
     PARAM_ORDER[#PARAM_ORDER + 1] = "up_slave_addr"
+    PARAM_ORDER[#PARAM_ORDER + 1] = "meter_index"
 end
 
 -- 写使能（EPM：write_through_en / EHV：mqtt_do_en）

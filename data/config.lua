@@ -80,7 +80,7 @@ end
 --                      仅 EPM；1 号归 EHV。EHV 固定使用 1 号点表，不走站点配置、只读展示
 -- up_slave_addr 网关对上位机的 Modbus 从站地址（EPM 默认 1 / EHV 默认 240，均可配）
 -- meter_index   第几台设备，用于计算上行寄存器基址（EPM 第几台表 / EHV 第几台循环泵）
---               EHV 的 meter_index 不通过 MQTT 暴露（平台"从机号"一栏应为空）
+--               两板都通过 MQTT 暴露；EHV 的它只偏移上行地址，不改变频器下行从站号
 -- ============================================================
 local SITE_DEFAULT = {}
 local SITE_KEYS    = {}
@@ -93,8 +93,8 @@ if board.is_epm then
     SITE_DEFAULT.up_slave_addr  = 1
     SITE_DEFAULT.meter_index    = 1
 elseif board.is_ehv then
-    -- EHV：网关对上位机地址默认 240，可配（多台上行总线时用它区分，而非从机号）
-    -- meter_index 仍保留在站点文件里供地址百位偏移使用，但不通过 MQTT 暴露
+    -- EHV：网关对上位机地址默认 240，可配（多台上游总线时用它区分网关）
+    -- meter_index 供上行地址百位偏移使用，1~32 可通过 /s2 配置，修改后重启生效
     SITE_DEFAULT.up_slave_addr = 240
     SITE_DEFAULT.meter_index   = 1
 end

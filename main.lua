@@ -56,7 +56,7 @@ else
             pt = pt_index.load(cfg_pt_id)
         end
     else
-        -- EHV 只认 1 号点表（本机 IO），其它编号一律不加载
+        -- EHV 只认 1 号点表（本机 3DI/1DO + 变频器），其它编号一律不加载
         table_no = 1
         pt = require "pt1_ehv_pump"
     end
