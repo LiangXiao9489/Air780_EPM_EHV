@@ -37,7 +37,7 @@ else
     local cfg = require "config"
 
     -- 3. 数据层：编号全局唯一且与板型绑定
-    --    1 号 = EHV 专用（本机 4DI/4DO）；2~99 = EPM 专用（modbus 转 modbus）
+    --    1 号 = EHV 专用（本机 3DI/1DO + 变频器）；2~99 = EPM 专用（modbus 转 modbus）
     --    号段允许不连续：新增点表只需在 pt_index.lua 里加一行（必须字面量 require）
     --    约定：点表编号无效只关闭「业务」（485/采集/从站/上报），
     --          绝不能顺带把网络/MQTT/OTA 关掉，否则现场无法远程恢复

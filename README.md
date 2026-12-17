@@ -93,7 +93,7 @@ Air780_EPM_EHV/
 | LED | GPIO27 | GPIO27 |
 | 外部 WDT | GPIO28 | GPIO28 |
 | AD 参考 | ADC0（0~90V，scale=273300/3300） | ADC2（0~36V，scale=103300/3300） |
-| **485 u1** | **启用**（从机问答口）：EN=GPIO25，9600/8N1，clear_rx_on_send=true，有 uart_lock | **禁用**（物理存在但不初始化，避免与 u2 抢 GPIO25） |
+| **485 u1** | **启用**（从机问答口）：EN=GPIO25，9600/8N1，clear_rx_on_send=true，有 uart_lock | **启用**（下行问答口）：EN=GPIO23，由 1 号点表绑定 9600/**8N2**，clear_rx_on_send=true，有 uart_lock |
 | **485 u2** | **启用**（从站口）：无 EN（硬件自动翻转），8N1，silent_timeout=true | **启用**（从站口）：EN=GPIO25，8N1，silent_timeout=true |
 | 485 u3 | 禁用（硬件有但不用） | 无 |
 | DI | 无 | GPIO36 / 37 / 38 / 16（DI1~DI4） |
@@ -101,16 +101,16 @@ Air780_EPM_EHV/
 
 ### 3.2 运行时差异（由 profile 自动决定，EPM 再按 point_table_id 细分）
 
-| 项目 | EPM（point_table_id=1/2/3/4/5） | EHV |
+| 项目 | EPM（point_table_id=2~7） | EHV（固定 1 号） |
 | --- | --- | --- |
-| 下行设备 | 从机地址 1（按点表） | — |
-| Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | `240` |
-| 采数据源 | master.lua 轮询 u1 | sampler.lua 本地 |
-| store writer | write_through | do_write |
-| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4 号 9600/8N1，5 号 2400/8N1，7 号 9600/**8N2**（6 号无覆盖） | — |
-| report 数据源 | master 轮询填充 | sampler 填充 |
-| MQTT 设备 id | slave_dev = {1} → key="1" | 240 写死 |
-| 本地 IO | 无 | 4DI + 4DO（模拟 1 台循环泵：3DI + 1DO） |
+| 下行设备 | 从机地址 1（按点表） | 变频器 CM530H，从站地址 1（固定，不随 meter_index 变） |
+| Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | 由 `up_slave_addr` 决定（默认 240） |
+| 采数据源 | master.lua 轮询 u1 | sampler.lua 本机 GPIO + master.lua 轮询 u1（两条链路并存） |
+| store writer | write_through | 双路：`local_gpio` → do.set；`modbus_rtu` → u1 写穿透 |
+| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4 号 9600/8N1，5 号 2400/8N1，7 号 9600/**8N2**（6 号无覆盖） | 1 号点表绑定 9600/**8N2** |
+| report 数据源 | master 轮询填充 | sampler + master 共同填充（同一片点位模型） |
+| MQTT 设备 id | slave_dev = {1} → key="1" | `up_dev_id = 1` → key="1"（与从站地址 240 解耦） |
+| 本地 IO | 无 | 4DI + 4DO（实际用 3DI + 1DO，模拟 1 台循环泵） |
 
 > `port_override` 是点表 meta 的可选字段，声明该型号从机的串口参数（如 `{ u1 = { baudrate = 2400, databits = 8, stopbits = 1, parity = "N" } }`），四个字段可以只写其中几个。
 
@@ -137,9 +137,10 @@ Air780_EPM_EHV/
 
 ### 4.1 两板共用的 Modbus RTU 参数
 
-- 从站应答 **统一走 u2**（EPM 从站口 / EHV 唯一启用的口）；
-- EPM 主站轮询走 u1；
+- 从站应答 **统一走 u2**（EPM 从站口 / EHV 从站口）；
+- 主站轮询 **两板都走 u1**：EPM 接仪表/电表/热表，EHV 接变频器；
 - EPM u1 / u2 默认均为 9600/8/N/1；2/3/4 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1，7 号日业变频器绑定 9600/8/**N/2**；
+- EHV u2 默认 9600/8/N/1；u1 由 1 号点表绑定 9600/8/**N/2**（CM530H 手册 F8-01 出厂值）；
 - 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），落盘、重启生效；**换点表编号时 u1 会被新点表整组覆写**（见 3.2.1），手改值不跨表保留。
 
 ### 4.2 点表 schema
@@ -168,15 +169,16 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 
 | point_table_id | 点表 | meta.protocol_version | 说明 |
 | --- | --- | --- | --- |
+| 1 | 循环泵点表（EHV 专用） | `EHV_circulating_pump_2.0.0` | 3DI + 1DO（本机 GPIO）+ CM530H 变频器 2 点（u1 轮询/写），上位机视为一台设备 |
 | 2 | 热泵点表 | `EPM_heat_pump_2.0.0` | 邦普热泵 15 源点 + 5 个上行 Real 派生点，四段分区 |
 | 3 | 西安电表点表 | `EPM_meter_3.0.0` | FC03 只读，仅 3 个下行地址（0x07/0x1D/0x1F），上行 4 点 f32 |
 | 4 | 热表点表 | `EPM_heat_meter_2.0.0` | FC03 只读，6 点 / 12 寄存器 / 4 个地址块，上行 6 点原值透传 |
 | 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，3 个下行地址，上行 4 点含 2 个派生点） |
 | 6 | 温度传感器点表 | `EPM_temp_sensor_1.0.0` | FC03 读 0x04D9，从站地址固定 0x11，`(raw-400)/10` |
-| 7 | 日业变频器点表 | `EPM_cm530h_1.0.0` | 9600/**8N2**，读运行频率 0x1002，只写通讯设定 0x9000 |
+| 7 | 日业变频器点表 | `EPM_cm530h_1.0.0` | 9600/**8N2**，读运行频率 0x1002，只写通讯设定 0x9000（纯变频器场景，无 DI/DO） |
 | 9999 | 未配置 | — | 出厂哨兵值：不加载任何点表，只跑网络/MQTT/OTA，等待远程下发编号 |
 
-出厂默认 `point_table_id = 9999`（未配置）；有效值 **2~7**，修改后需重启生效。1 号归 EHV 专用（本机 IO），EPM 不可选。该参数存放在 `/site_cfg.json`（站点身份）；**换编号时会整组覆写 u1 串口参数**（见 3.2.1）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+出厂默认 `point_table_id = 9999`（未配置）；有效值 **2~7**，修改后需重启生效。1 号归 EHV 专用（本机 3DI/1DO + 变频器），EPM 不可选。该参数存放在 `/site_cfg.json`（站点身份）；**换编号时会整组覆写 u1 串口参数**（见 3.2.1）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 
 ### 4.2.1 点表 meta 字段
 

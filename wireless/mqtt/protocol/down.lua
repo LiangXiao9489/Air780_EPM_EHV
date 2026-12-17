@@ -21,7 +21,7 @@ receiver.lua 在 "recv" 事件回调里拿到 topic 和 payload 后，
      具体落到"485 写穿透"还是"本机 DO"，由各板注册的 writer 决定
      （EPM = write_through，EHV = do_write），本文件完全不区分板型；
   2. call 的 ts 为空/缺省时返回该设备的全部点位（两板行为一致）；
-  3. /s2 的参数白名单由 cfg.lua 按板型裁剪（EHV 没有 u1_*）。
+  3. /s2 的参数白名单由 cfg.lua 按板型裁剪（EHV 无 point_table_id，但有 u1_*）。
 
 handler 回调签名：function(msg)  msg 是 decode 后的完整表
 ]]
