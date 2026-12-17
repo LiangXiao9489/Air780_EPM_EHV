@@ -30,56 +30,81 @@ LuatOS 工程：EPM（D700Tm / Air780EPM）与 EHV（SW1004V-10 / Air780EHV）**
 
 ```
 Air780_EPM_EHV/
-├── main.lua                       工程入口；按块注释了 1~9 移植进度
+├── main.lua                       工程入口；按块注释了 1~9 移植进度，按板型装配采集链路
 │
 ├── board/
 │   ├── board.lua                  板型识别（rtos.bsp() 子串匹配）→ 导出 name/is_epm/is_ehv/is_known/profile
-│   ├── profile_epm.lua            EPM 硬件资源表（端口/引脚/写使能 key/本地 IO 能力）
-│   └── profile_ehv.lua            EHV 硬件资源表
+│   ├── profile_epm.lua            EPM 硬件资源表（u1 下行 / u2 从站 / 写使能 key）
+│   └── profile_ehv.lua            EHV 硬件资源表（u1 变频器 / u2 从站 / DI-DO / 本地采样周期）
 │
-├── data/
-│   ├── config.lua                 运行时参数（/gateway_cfg.json 业务 + /site_cfg.json 站点身份）；默认值按 profile 裁剪
-│   ├── point_table.lua            点表：EPM 多套（point_table_id 1/2/3/4/5 选择）/ EHV 单套，由 profile 决定
-│   └── store.lua                  统一缓存层：地址双映射 / set_by_tag / writer 注册 / get_point_values
+├── codec/
+│   └── mb_codec.lua               数据类型编解码：bool / u16 / i16 / u32 / i32 / f32 / string + 字节序 ABCD/CDAB/BADC/DCBA
 │
-├── device/
-│   ├── ext_wdt.lua                外部看门狗（GPIO28）
-│   ├── net_led.lua                NET LED（GPIO27），按网络状态闪灯
-│   └── reset_btn.lua              Reload 按键（GPIO30），长按恢复出厂
+├── data/                          统一数据层（新模型：点表 → 模型 → 缓存 → 上行视图）
+│   ├── point_schema.lua           点表结构校验（rule1~16）+ 归一化，输出 model
+│   ├── runtime_v2.lua             模型装配总装：schema → store → addr_index → collector，对外提供 read/write/get/on_poll/mqtt_set
+│   ├── point_store.lua            点位缓存（raw + value 双存）；派生点求值（from 链 + 策略正向）
+│   ├── addr_index.lua             上行地址索引（up_dev + reg_type + addr → 点位视图）；meter_index 百位偏移
+│   ├── collector.lua              下行采集调度：按 dev+fc 分块合并、应答拆字解码、失败填 0xFFFF 并记错误码
+│   ├── uplink_read.lua            上行读管线：透传/重编码双路径 + 视图 conv(k/b) 换算
+│   ├── uplink_write.lua           上行写管线：按视图切段 → 全量预校验 → 逆换算 → 写穿透 → 回填缓存
+│   ├── data_src.lua               MQTT 数据源适配：dev/tag 视图、点值集合、设备号解析
+│   ├── mqtt_write.lua             MQTT 写入适配：dev+tag → point_id → uplink_write（值按原始单位）
+│   └── config.lua                 参数读写与落盘（/gateway_cfg.json 业务 + /site_cfg.json 站点身份）；bind_port_params 换表覆盖
 │
 ├── modbus/
-│   ├── core.lua                   Modbus RTU 编解码（功能码 01/02/03/04/05/06/0F/10 + 异常码）
-│   ├── hardware.lua               动态初始化启用的端口；DIR 脚翻转与 rs485_delay 延时；set_port_override() 运行期端口覆盖
-│   ├── uart_lock.lua              u1 主站互斥锁（问答口，避免主/从同时发言）
-│   ├── master.lua                 EPM 主站轮询 task；连续 s_addr 合并成块，每轮结束打印点表全量快照
-│   ├── write_through.lua          485 写穿透：store.set_writer 注册项（EPM 用）
-│   └── slave.lua                  从站应答 task（两板共用，走 u2）；上行缓存按 reg_type 分区，FC10 写前预校验
+│   ├── core.lua                   Modbus RTU 编解码（FC 01/02/03/04/05/06/0F/10 + 异常码）
+│   ├── hardware.lua               只初始化 enabled 的端口；DIR 脚翻转与 rs485_delay；set_port_override() 运行期端口覆盖
+│   ├── uart_lock.lua              u1 问答口互斥锁（两板共用：主站轮询 vs 上行写穿透）
+│   ├── master.lua                 主站轮询 task（两板共用，走 u1）：按块轮询、失败回填错误码、每轮打印点表快照
+│   └── slave.lua                  从站应答 task（两板共用，走 u2）：按 reg_type 分区应答，FC10 写前预校验
 │
-├── local_io/                      ← EPM 不加载本目录
+├── local_io/                      ← 仅 EHV 加载
 │   ├── di.lua                     4 路 DI 采集（GPIO36/37/38/16），显式返回 0/1 避免 Lua 陷阱
 │   ├── do.lua                     4 路 DO 输出（GPIO21/3/35/34），GPIO22 EN 常高
-│   ├── do_write.lua               store.set_writer 注册项（EHV 用）
 │   └── sampler.lua                本地采样 task，周期 local_sample_ms（默认 500ms）
 │
-└── wireless/
-    ├── ota.lua                    HTTP 下载 → CRC32 校验 → fota 写入；两段 ack +  busy 拦截
-    ├── 4g/
-    │   ├── net_4g.lua             SIM 卡检测、设 DNS、IP_READY 发布
-    │   ├── sntp.lua               NTP 对时；TIME_VALID_MIN=1600000000 时间门限
-    │   └── net_watchdog.lua       5 分钟无网络喂狗重启（main.lua 默认注释掉，需要时放开）
-    └── mqtt/
-        ├── basic.lua              MQTT 连接调度；CLIENT_ID="YEDtest_<板型>_mqtt_<UID>"
-        ├── sender.lua              上行队列（MAX_QUEUE=64 / MAX_RETRY=3 / 1s 重试）
-        ├── receiver.lua           下行入队（MAX_QUEUE=32）；失败不丢弃，只 warn
-        └── protocol/
-            ├── topics.lua         唯一的 topic 字符串来源（SN=mcu.unique_id():toHex()）
-            ├── up.lua             顶层 JSON 拼装（带 ti / 不带 ti 两种）
-            ├── ack.lua            setack / indexRealAck / hisAck / ctrAck 统一结构
-            ├── report.lua         real 整点全量 / change 变化 / realIndex 快速（DI 变化唤醒）
-            ├── down.lua           下行分发：/s call+set、/scr indexReal、/s2 call+set+ota
-            └── cfg.lua            网关参数模型：白名单/校验/落盘/change 回显（按 profile 裁剪）
-
+├── pt/                            点表（每张表一个文件，文件名全局唯一）
+│   ├── pt_index.lua               编号 → 模块注册表（2~7，必须字面量 require，保证打包工具能静态分析）
+│   ├── pt1_ehv_pump.lua           1 号 EHV：循环泵 = 3DI + 1DO（本机 GPIO）+ CM530H 变频器 2 点（u1）
+│   ├── pt2_heat_pump.lua          2 号 EPM：邦普热泵（15 源点 + 5 派生点）
+│   ├── pt3_xian_meter.lua         3 号 EPM：西安电表
+│   ├── pt4_heat_meter.lua         4 号 EPM：热表
+│   ├── pt5_dtsu6606.lua           5 号 EPM：德力西电表
+│   ├── pt6_temp_sensor.lua        6 号 EPM：温度传感器（从站 0x11）
+│   └── pt7_cm530h.lua             7 号 EPM：日业 CM530H 变频器（纯变频器场景，无 DI/DO）
+│
+├── strategies/
+│   ├── pos_neg.lua                正负幅值拆分策略（forward/backward，可逆）
+│   └── strategy_registry.lua      策略注册表（点表按名字引用）
+│
+├── device/
+│   ├── ext_wdt.lua                外部看门狗 Air153C（GPIO28，本地 GPIO 喂狗）
+│   ├── net_led.lua                NET LED（GPIO27），按 MQTT 连接状态常亮/快闪
+│   └── reset_btn.lua              Reload 按键（EPM GPIO30 / EHV GPIO26），长按 7 秒恢复出厂
+│
+├── wireless/
+│   ├── ota.lua                    HTTP 下载 → CRC32 校验 → fota 写入；两段 ack + busy 拦截
+│   ├── 4g/
+│   │   ├── net_4g.lua             SIM 卡检测、设 DNS、IP_READY 发布
+│   │   ├── sntp.lua               NTP 对时；TIME_VALID_MIN=1600000000 时间门限
+│   │   └── net_watchdog.lua       5 分钟无网络喂狗重启（main.lua 默认注释掉，需要时放开）
+│   └── mqtt/
+│       ├── basic.lua              MQTT 连接调度；CLIENT_ID="YEDtest_<板型>_mqtt_<UID>"，CONNACK 独立超时
+│       ├── sender.lua             上行队列（MAX_QUEUE=64 / MAX_RETRY=3 / 1s 重试 / 10s ACK 超时）
+│       ├── receiver.lua           下行入队（MAX_QUEUE=32）；失败只 warn 不丢弃
+│       └── protocol/
+│           ├── topics.lua         唯一的 topic 字符串来源（SN=mcu.unique_id():toHex()）
+│           ├── up.lua             顶层 JSON 拼装（t / ti / d）
+│           ├── ack.lua            setack / callack / indexRealAck / otaAck 统一结构
+│           ├── report.lua         real 整点全量 / change 变化 / realIndex 服务器触发
+│           ├── down.lua           下行分发：/s call+set、/scr indexReal、/s2 call+set+ota
+│           └── cfg.lua            网关参数模型：白名单 / 校验 / 落盘 / change 回显（按 profile 裁剪）
+│
+└── tests/                         PC 端 Lua 回归测试（19 个，不参与打包）
 ```
+
+> `_extra/`（现场资料）、`_fw_epm/`、`_fw_ehv/`（SOC 与升级包）为本地资料目录，不参与 Lua 打包。
 
 ---
 
@@ -697,19 +722,19 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | # | 块 | 涉及文件 | 状态 |
 | --- | --- | --- | --- |
 | 1 | 地基 | board.lua / profile_* / config.lua / ext_wdt.lua / net_led.lua / reset_btn.lua | ✅ |
-| 2 | 数据层 | point_table.lua / store.lua | ✅ |
+| 2 | 数据层 | point_schema.lua / runtime_v2.lua / point_store.lua / addr_index.lua / collector.lua / uplink_read.lua / uplink_write.lua / data_src.lua / mqtt_write.lua | ✅ |
 | 3 | Modbus 基础 | core.lua / hardware.lua / uart_lock.lua | ✅ |
-| 4 | EPM 采集 | master.lua / write_through.lua | ✅ |
+| 4 | 主站采集 | master.lua（EPM 仪表/电表/热表 + EHV 变频器共用；写穿透收在 main.lua 的 write_485） | ✅ |
 | 5 | 从站应答 | slave.lua | ✅ |
-| 6 | EHV 本地 IO | di.lua / do.lua / do_write.lua / sampler.lua | ✅ |
+| 6 | EHV 本地 IO | di.lua / do.lua / sampler.lua（DO 写入由 main.lua 的 EHV writer 分发） | ✅ |
 | 7 | 网络 + MQTT 链路 | net_4g.lua / sntp.lua / net_watchdog.lua / basic.lua / sender.lua / receiver.lua | ✅ |
-| 8a | 上行协议 | up.lua / ack.lua / report.lua（real/change/realIndex + DI 唤醒） | ✅ |
+| 8a | 上行协议 | up.lua / ack.lua / report.lua（real / change / realIndex） | ✅ |
 | 8b | 下行协议 + OTA | down.lua / cfg.lua / ota.lua | ✅ |
 
 ### 未实现（原工程也没有）
 
-- `/scr/${SN}` 的 `his` 历史召回、`ctr` 通用控制（目前只打占位日志）；
-- `/d/${SN}` 断点续传（UP_RESUME 主题）；
+- `/scr/${SN}` 的 `his` 历史召回、`ctr` 通用控制（目前只打占位日志，不回 ack）；
+- OTA 断点续传（当前为整包复用，无 Range 请求）；
 
 ### 当前限制（已知，按需扩展）
 
