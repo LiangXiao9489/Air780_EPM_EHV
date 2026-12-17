@@ -36,18 +36,4 @@ function ack.build(type_str, dev_id, result, mid)
     })
 end
 
--- 批量构造多设备 ack（协议说"多个设备不必须在一条里"，支持但不强制）
--- dev_items: { {dev="C1_D1", r={success="all"}, mid=1234}, {dev="C1_D2", ...} }
-function ack.build_batch(type_str, dev_items)
-    local d = {}
-    for _, item in ipairs(dev_items) do
-        local dev_item = { r = item.r }
-        if item.mid ~= nil then
-            dev_item.mid = item.mid
-        end
-        d[item.dev] = dev_item
-    end
-    return json.encode({ t = type_str, d = d })
-end
-
 return ack

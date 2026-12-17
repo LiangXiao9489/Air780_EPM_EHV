@@ -23,8 +23,6 @@
   set(key, val)         改内存 + 立刻落盘到对应文件
   set_many(tbl)         批量改业务参数，只落盘一次
   bind_port_params(meta) 换表即覆写：按点表生效值整组写串口参数（仅 u1 等下行口）
-  all()                 返回合并后的完整配置（只读）
-  defaults()            返回本板默认值表（调试用）
   factory_reset()       删除 gateway 文件（保留 site 文件）+ 重启
 
 main.lua require 顺序要求：
@@ -296,24 +294,6 @@ function _M.bind_port_params(meta)
 
     _M.set_many(vals)
     return changed
-end
-
--- 返回合并后的完整配置（调用方只读）
-function _M.all()
-    local t = {}
-    for k, v in pairs(DEFAULT_CFG) do t[k] = v end
-    for k, v in pairs(SITE_DEFAULT) do t[k] = v end
-    for k, v in pairs(cfg)  do t[k] = v end
-    for k, v in pairs(scfg) do t[k] = v end
-    return t
-end
-
--- 读本板默认表（调试用）
-function _M.defaults()
-    local t = {}
-    for k, v in pairs(DEFAULT_CFG) do t[k] = v end
-    for k, v in pairs(SITE_DEFAULT) do t[k] = v end
-    return t
 end
 
 -- 恢复出厂：清空业务配置 → 删除 gateway 文件 → 重启

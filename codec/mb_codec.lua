@@ -139,7 +139,7 @@ local function bytes_to_f32(b)
         local ok, val = pcall(string.unpack, ">f", s)
         if ok then return val end
     end
-    -- 纯 Lua 回退（与 core.lua unpack_f32 同算法）
+    -- 纯 Lua 回退
     local sign = (b[1] >> 7) & 0x1
     local exp = (b[1] & 0x7F) * 2 + ((b[2] >> 7) & 0x1)
     local frac = (b[2] & 0x7F) * 0x10000 + b[3] * 0x100 + b[4]
@@ -162,7 +162,7 @@ local function f32_to_bytes(v)
             return { s:byte(1), s:byte(2), s:byte(3), s:byte(4) }
         end
     end
-    -- 纯 Lua 回退（与 core.lua f32_to_bits 同算法）
+    -- 纯 Lua 回退
     if v ~= v then return { 0x7F, 0xC0, 0x00, 0x00 } end
     if v == math.huge then return { 0x7F, 0x80, 0x00, 0x00 } end
     if v == -math.huge then return { 0xFF, 0x80, 0x00, 0x00 } end
@@ -281,16 +281,6 @@ function _M.encode(t, value, opts)
         end
         return from_bytes(b), overflow
     end
-end
-
--- ============================================================
--- 便捷：两个方向都常用的 round-trip 自检（仅测试用，不进业务路径）
--- ============================================================
-function _M.roundtrip(t, words, opts)
-    local v = _M.decode(t, words, opts)
-    if v == nil then return nil end
-    local w2, ov = _M.encode(t, v, opts)
-    return w2, ov
 end
 
 return _M

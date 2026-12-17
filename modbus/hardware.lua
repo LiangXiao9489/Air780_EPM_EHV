@@ -17,10 +17,7 @@
   init()                          初始化所有启用端口（main 调用一次）
   u1_send / u1_wait_response      u1 收发（未启用时 send 返回 false、wait 返回 nil,-3）
   u2_send / u2_wait_response      u2 收发
-  send / wait_response            兼容旧调用，等价于 u1
-  has_port(name)                  该板是否启用了此端口
-  get_port(name)                  取端口内部表（调试用）
-  set_recv_hook(fn)               安装被动接收钩子（测试/调试，与 wait_response 互斥）
+  set_port_override(tbl)          运行期端口覆盖（点表 meta.port_override，init 前调用）
 ]]
 
 local config  = require "config"
@@ -41,9 +38,6 @@ local PARITY_MAP = {
 local frame_gap_ms  = 8
 local recv_max_read = 256
 
--- 接收钩子：装了就进入"收到就抛给外部"的被动接收模式（仅供测试/调试）
-local recv_hook = nil
-
 -- 端口表
 local ports         = {}   -- ports[name] = port
 local port_names    = {}   -- 已启用端口名，按名字排序，保证日志稳定
@@ -63,8 +57,7 @@ end
 
 -- ============================================================
 -- 接收回调（所有端口共用）：读走该串口全部可用数据，追加到对应暂存区
--- 未装接收钩子：发布事件唤醒 wait_response
--- 装了接收钩子：把这一批数据直接交给钩子（测试模式），不再走 wait_response
+-- 收满一批后发布事件唤醒 wait_response
 -- ============================================================
 local function port_recv_cb(id, len)
     local port = port_by_uartid[id]
@@ -81,13 +74,7 @@ local function port_recv_cb(id, len)
     until s == ""
 
     if port.resp_buffer and #port.resp_buffer > 0 then
-        if recv_hook then
-            local data = port.resp_buffer
-            port.resp_buffer = nil
-            recv_hook(port.name, data)
-        else
-            sys.publish(port.resp_event)
-        end
+        sys.publish(port.resp_event)
     end
 end
 
@@ -303,29 +290,11 @@ _M.u1_wait_response = u1_wait_response
 _M.u2_send          = u2_send
 _M.u2_wait_response = u2_wait_response
 
--- 兼容旧接口：默认指向 u1（下行设备口）
-_M.send          = u1_send
-_M.wait_response = u1_wait_response
-
-function _M.has_port(name)
-    return ports[name] ~= nil
-end
-
-function _M.get_port(name)
-    return ports[name]
-end
-
 -- 点表运行期端口覆盖（不落盘）：在 init() 之前调用
 -- 例：set_port_override({ u1 = { stopbits = 1 } }) —— 只覆盖指定字段
 -- 优先级：override > config 文件 > profile 默认；传 nil 清空
 function _M.set_port_override(tbl)
     port_overrides = tbl or {}
-end
-
--- 安装接收钩子（仅供测试/调试）：收到数据时回调 fn(端口名, 数据)
--- 装了之后 wait_response 不再收数据，两种模式互斥；传 nil 可卸载
-function _M.set_recv_hook(fn)
-    recv_hook = fn
 end
 
 return _M

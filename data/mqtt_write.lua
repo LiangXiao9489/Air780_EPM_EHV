@@ -34,7 +34,6 @@ local MAX_DEPTH = 16
 
 local by_dev_tag = {}   -- by_dev_tag["1"]["ua"] = "ua"
 local ulw = nil
-local store = nil
 
 local function warn(...)
     if log and log.warn then log.warn("mqtt_write", ...) end
@@ -65,7 +64,6 @@ function _M.init(model, uplink_write, point_store)
         return false, "uplink_write 无效"
     end
     ulw = uplink_write
-    store = point_store
     by_dev_tag = {}
 
     for i = 1, #model.points do
@@ -108,7 +106,7 @@ function _M.write(dev_id, tag, value)
     return false, _M.ERR_WRITE
 end
 
--- 某设备下的全部 tag（call 全量查询用）
+-- 某设备下的全部 tag（单元测试用）
 function _M.tags(dev_id)
     local list = {}
     local dev_map = by_dev_tag[tostring(dev_id)]

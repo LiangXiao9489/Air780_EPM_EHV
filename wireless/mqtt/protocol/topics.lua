@@ -36,8 +36,6 @@ topics.SUB_TABLE = {
 -- 上行发布（设备 → broker）
 -- ============================================================
 topics.UP_DATA         = "/d/" .. SN    -- 实时数据：real / change / callack / setack / realIndex
-topics.UP_RESUME       = "/dr/" .. SN   -- 断点续传（payload 同 real/change，只是 topic 不同）
-topics.UP_HISTORY      = "/dh/" .. SN   -- 历史数据（payload 结构特殊：数组版）
 topics.UP_CONTROL_ACK  = "/dcr/" .. SN  -- 控制应答：indexRealAck / hisAck / ctrAck
 topics.UP_CFG          = "/d2/" .. SN   -- 网关自身参数：callack / setack / change
 

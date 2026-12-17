@@ -27,7 +27,7 @@ port 字段说明：
 
 return {
     name = "EPM",
-    model = "D700Tm_3RS485",   -- 上报给平台的型号（/s2 的 model 状态）
+    model = "Air780EPM",   -- 上报给平台的型号（/s2 的 model 状态）
 
     -- 设备支撑
     led_pin      = 27,
@@ -36,7 +36,6 @@ return {
 
     -- 电压采集
     adc_ch       = 0,
-    adc_scale    = 273300 / 3300,
 
     -- 能力开关
     has_local_io    = false,

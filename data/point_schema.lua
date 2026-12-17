@@ -42,7 +42,6 @@ local VALID_RW       = { r = true, rw = true, w = true }
 
 local function has_w(rw)  return rw == "rw" or rw == "w" end
 local function dir_w(d)   return d == "rw" or d == "w" end
-local function dir_r(d)   return d == "rw" or d == "r" end
 
 -- 区间重叠检测：ranges = {{a=,b=,label=}}，按 a 排序后检查相邻
 local function find_overlap(ranges)

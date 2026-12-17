@@ -54,8 +54,6 @@ local HTTP_TIMEOUT_MS = 300000
 -- 升级进行中（下载中 / 写 flash 中）
 local busy = false
 
-ota.FIRMWARE_PATH = FIRMWARE_PATH
-
 -- ============================================================
 -- 开机兜底清理：删除文件系统中所有 *_upgrade.bin 残留
 -- 升级失败（保留文件便于排查）、下载途中断电、改过 PROJECT 名等都会留下升级包，

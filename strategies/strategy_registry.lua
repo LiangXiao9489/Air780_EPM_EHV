@@ -19,10 +19,6 @@ _M.list = {
     -- 后续新增策略在此登记；函数体在 strategies/ 下以策略名命名的文件中实现
 }
 
-function _M.get(name)
-    return _M.list[name]
-end
-
 function _M.is_registered(name)
     return _M.list[name] ~= nil
 end

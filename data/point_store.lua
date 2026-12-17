@@ -45,7 +45,6 @@ _M.ERR_OVERFLOW  = "overflow"    -- 编码溢出（写回填时）
 local slots = {}       -- slots[point_id] = { raw={}, value=, errcode=, ts=, point= }
 local order = {}       -- 点表顺序的 point_id 数组
 local by_point = {}    -- point_id -> point（model.by_id）
-local model_ref = nil
 local strategies = {}  -- name -> { forward=fn, backward=fn }
 local clock = function() return os.time() end
 
@@ -67,7 +66,6 @@ function _M.init(model, opts)
     slots = {}
     order = {}
     by_point = model.by_id or {}
-    model_ref = model
     strategies = opts.strategies or {}
     clock = opts.clock or function() return os.time() end
 
@@ -224,10 +222,6 @@ end
 
 function _M.point_ids()
     return order
-end
-
-function _M.get_model()
-    return model_ref
 end
 
 return _M

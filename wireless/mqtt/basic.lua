@@ -241,7 +241,3 @@ end
 
 -- 创建并启动 task
 sys.taskInitEx(mqtt_client_main_task_func, TASK_NAME)
-
-return {
-    TOPICS = topics,
-}

@@ -188,10 +188,6 @@ function _M.mqtt_set(dev, tag, value)
     return mqtt_write.write(dev, tag, value)
 end
 
-function _M.tags(dev)
-    return mqtt_write.tags(dev)
-end
-
 -- ============================================================
 -- 缓存访问（report / call 用）
 -- ============================================================

@@ -37,7 +37,6 @@ return {
 
     -- 电压采集
     adc_ch       = 2,
-    adc_scale    = 103300 / 3300,
 
     -- 能力开关
     has_local_io = true,

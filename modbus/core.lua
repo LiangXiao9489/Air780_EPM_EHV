@@ -11,7 +11,7 @@
 
 共用部分：
   crc16 / adu_add_crc / adu_check_crc
-  pack_u16 / unpack_u16 / pack_u32 / unpack_u32
+  pack_u16 / unpack_u16
   异常码常量 EXCEPTION_xxx
 
 主站侧（发请求、收响应）：
@@ -184,16 +184,6 @@ function _M.adu_check_crc(adu)
 end
 
 -- ============================================================
--- 取掉 ADU 尾部的 CRC，得到 PDU
--- ============================================================
-function _M.adu_strip_crc(adu)
-    if type(adu) ~= "string" or #adu < 4 then
-        return nil
-    end
-    return adu:sub(1, -3)
-end
-
--- ============================================================
 -- 字节打包 / 解包（大端序，高字节在前）
 -- ============================================================
 function _M.pack_u16(value)
@@ -208,114 +198,6 @@ function _M.unpack_u16(s, pos)
         return nil
     end
     return s:byte(pos) * 0x100 + s:byte(pos + 1)
-end
-
-function _M.pack_u32(value)
-    -- 用除法取字节，避免 32bit 整数左移溢出（与本项目其他模块保持一致）
-    value = math.floor(value or 0)
-    local b1 = math.floor(value / 0x1000000) % 0x100
-    local b2 = math.floor(value / 0x10000) % 0x100
-    local b3 = math.floor(value / 0x100) % 0x100
-    local b4 = value % 0x100
-    return string.char(b1, b2, b3, b4)
-end
-
-function _M.unpack_u32(s, pos)
-    pos = pos or 1
-    if type(s) ~= "string" or #s < pos + 3 then
-        return nil
-    end
-    return s:byte(pos) * 0x1000000
-         + s:byte(pos + 1) * 0x10000
-         + s:byte(pos + 2) * 0x100
-         + s:byte(pos + 3)
-end
-
--- ============================================================
--- IEEE 754 单精度浮点（REAL4 / float32）
--- Modbus 大端约定：高寄存器在前，每个寄存器高字节在前
---   word_high = 寄存器首字（高 16 位），word_low = 次字（低 16 位）
--- 若现场实测是寄存器序小端（低字在前），把 big_endian 传 false 即可，一行切换。
--- ============================================================
-
--- 两个 16bit 寄存器 → Lua 浮点数
-function _M.unpack_f32(word_high, word_low, big_endian)
-    if big_endian == nil then big_endian = true end
-    word_high = word_high or 0
-    word_low  = word_low  or 0
-    local b1, b2, b3, b4
-    if big_endian then
-        b1 = math.floor(word_high / 256) % 256
-        b2 = word_high % 256
-        b3 = math.floor(word_low / 256) % 256
-        b4 = word_low % 256
-    else
-        -- 寄存器序小端：word_low 才是高 16 位
-        b1 = math.floor(word_low / 256) % 256
-        b2 = word_low % 256
-        b3 = math.floor(word_high / 256) % 256
-        b4 = word_high % 256
-    end
-    -- b1 b2 b3 b4 已是大端 4 字节
-    local sign = math.floor(b1 / 128) % 2
-    local exp  = (b1 % 128) * 2 + math.floor(b2 / 128)
-    local frac = (b2 % 128) * 65536 + b3 * 256 + b4
-
-    if exp == 0 then
-        if frac == 0 then return sign == 1 and -0.0 or 0.0 end
-        -- 非规格化
-        local v = (frac / 8388608) * (2 ^ -126)
-        return sign == 1 and -v or v
-    elseif exp == 255 then
-        if frac == 0 then return sign == 1 and -math.huge or math.huge end
-        return 0 / 0   -- NaN
-    end
-    local v = (1 + frac / 8388608) * (2 ^ (exp - 127))
-    return sign == 1 and -v or v
-end
-
--- Lua 浮点数 → IEEE 754 大端序的两个 16bit 寄存器（供 slave 应答时拆分）
--- 返回 high_word, low_word；big_endian=false 时两字对调
-function _M.pack_f32_to_words(value, big_endian)
-    if big_endian == nil then big_endian = true end
-    local bits = _M.f32_to_bits(value or 0)
-    local high_word = math.floor(bits / 65536) % 65536
-    local low_word  = bits % 65536
-    if big_endian then
-        return high_word, low_word
-    end
-    return low_word, high_word
-end
-
--- Lua 浮点数 → IEEE 754 单精度位模式（整数）
--- 优先用 string.pack(">f") 精确转换；不可用时纯 Lua 回退（正常范围精确）
-function _M.f32_to_bits(value)
-    if string.pack then
-        local ok, s = pcall(string.pack, ">f", value)
-        if ok and type(s) == "string" and #s == 4 then
-            return s:byte(1) * 16777216 + s:byte(2) * 65536
-                 + s:byte(3) * 256 + s:byte(4)
-        end
-    end
-    -- 纯 Lua 回退
-    if value ~= value then return 0x7FC00000 end          -- NaN
-    if value == math.huge then return 0x7F800000 end
-    if value == -math.huge then return 0xFF800000 end
-    if value == 0 then return 0 end
-    local sign = 0
-    if value < 0 then sign = 1; value = -value end
-    local exp = math.floor(math.log(value) / 0.6931471805599453) + 127
-    if exp < 0 then exp = 0 end
-    if exp > 255 then exp = 255 end
-    local frac
-    if exp == 0 then
-        frac = math.floor(value / (2 ^ -126) * 8388608 + 0.5)
-    else
-        frac = math.floor((value / (2 ^ (exp - 127)) - 1) * 8388608 + 0.5)
-    end
-    if frac < 0 then frac = 0 end
-    if frac >= 8388608 then frac = 8388607 end
-    return sign * 2147483648 + exp * 8388608 + frac
 end
 
 -- ============================================================
@@ -675,21 +557,6 @@ function _M.decode_exception(adu)
         return nil, _M.ERR_EXCEPTION_CODE
     end
     return { dev_id = adu:byte(1), fc = fc_raw & 0x7F, code = code }
-end
-
--- ============================================================
--- 工具：字节串转十六进制（每字节用空格分隔）
--- 例："\x01\x03\x19\x21" -> "01 03 19 21"（调试用）
--- ============================================================
-function _M.to_hex(data)
-    if type(data) ~= "string" or #data == 0 then
-        return ""
-    end
-    local parts = {}
-    for i = 1, #data do
-        parts[#parts + 1] = string.format("%02X", data:byte(i))
-    end
-    return table.concat(parts, " ")
 end
 
 return _M
