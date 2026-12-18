@@ -47,7 +47,7 @@ return {
         protocol_version = "EHV_circulating_pump_2.0.0", -- 仅说明
         slave_dev        = { 1, 240 },                  -- 1=变频器地址，240=本机 IO 标签（仅文档）
         up_dev_id        = 1,                           -- MQTT 报文 d 的 key（一网关一设备，恒为 1）
-        up_slave_addr    = 240,                         -- 上位机访问网关的从站地址默认值（站点配置可覆盖）
+        up_slave_addr    = 1,                         -- 上位机访问网关的从站地址默认值（站点配置可覆盖）
         up_base          = { ["di"] = 0, ["do"] = 0,
                              ["ai"] = 3200, ["ao"] = 0 },
         stride           = 100,
