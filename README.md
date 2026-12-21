@@ -65,17 +65,19 @@ Air780_EPM_EHV/
 │   └── sampler.lua                本地采样 task，周期 local_sample_ms（默认 500ms）
 │
 ├── pt/                            点表（每张表一个文件，文件名全局唯一）
-│   ├── pt_index.lua               编号 → 模块注册表（2~7，必须字面量 require，保证打包工具能静态分析）
+│   ├── pt_index.lua               编号 → 模块注册表（2~8，必须字面量 require，保证打包工具能静态分析）
 │   ├── pt1_ehv_pump.lua           1 号 EHV：循环泵 = 3DI + 1DO（本机 GPIO）+ CM530H 变频器 2 点（u1）
 │   ├── pt2_heat_pump.lua          2 号 EPM：邦普热泵（15 源点 + 5 派生点）
 │   ├── pt3_xian_meter.lua         3 号 EPM：西安电表
 │   ├── pt4_heat_meter.lua         4 号 EPM：热表
 │   ├── pt5_dtsu6606.lua           5 号 EPM：德力西电表
 │   ├── pt6_temp_sensor.lua        6 号 EPM：温度传感器（从站 0x11）
-│   └── pt7_cm530h.lua             7 号 EPM：日业 CM530H 变频器（纯变频器场景，无 DI/DO）
+│   ├── pt7_cm530h.lua             7 号 EPM：日业 CM530H 变频器（纯变频器场景，无 DI/DO）
+│   └── pt8_acrel.lua              8 号 EPM：安科瑞电表（电能 × PT × CT 动态变比换算）
 │
 ├── strategies/
 │   ├── pos_neg.lua                正负幅值拆分策略（forward/backward，可逆）
+│   ├── scale_ptct.lua             按 PT/CT 变比放大策略（运行期读变比寄存器，不可逆）
 │   └── strategy_registry.lua      策略注册表（点表按名字引用）
 │
 ├── device/
@@ -101,7 +103,7 @@ Air780_EPM_EHV/
 │           ├── down.lua           下行分发：/s call+set、/scr indexReal、/s2 call+set+ota
 │           └── cfg.lua            网关参数模型：白名单 / 校验 / 落盘 / change 回显（按 profile 裁剪）
 │
-└── tests/                         PC 端 Lua 回归测试（19 个，不参与打包）
+└── tests/                         PC 端 Lua 回归测试（20 个，不参与打包）
 ```
 
 > `_extra/`（现场资料）、`_fw_epm/`、`_fw_ehv/`（SOC 与升级包）为本地资料目录，不参与 Lua 打包。
@@ -126,13 +128,13 @@ Air780_EPM_EHV/
 
 ### 3.2 运行时差异（由 profile 自动决定，EPM 再按 point_table_id 细分）
 
-| 项目 | EPM（point_table_id=2~7） | EHV（固定 1 号） |
+| 项目 | EPM（point_table_id=2~8） | EHV（固定 1 号） |
 | --- | --- | --- |
 | 下行设备 | 从机地址 1（按点表） | 变频器 CM530H，从站地址 1（固定，不随 meter_index 变） |
 | Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | 由 `up_slave_addr` 决定（默认 240） |
 | 采数据源 | master.lua 轮询 u1 | sampler.lua 本机 GPIO + master.lua 轮询 u1（两条链路并存） |
 | store writer | write_through | 双路：`local_gpio` → do.set；`modbus_rtu` → u1 写穿透 |
-| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4 号 9600/8N1，5 号 2400/8N1，7 号 9600/**8N2**（6 号无覆盖） | 1 号点表绑定 9600/**8N2** |
+| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4/8 号 9600/8N1，5 号 2400/8N1，7 号 9600/**8N2**（6 号无覆盖） | 1 号点表绑定 9600/**8N2** |
 | report 数据源 | master 轮询填充 | sampler + master 共同填充（同一片点位模型） |
 | MQTT 设备 id | slave_dev = {1} → key="1" | `up_dev_id = 1` → key="1"（与从站地址 240 解耦） |
 | 本地 IO | 无 | 4DI + 4DO（实际用 3DI + 1DO，模拟 1 台循环泵） |
@@ -164,7 +166,7 @@ Air780_EPM_EHV/
 
 - 从站应答 **统一走 u2**（EPM 从站口 / EHV 从站口）；
 - 主站轮询 **两板都走 u1**：EPM 接仪表/电表/热表，EHV 接变频器；
-- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1，7 号日业变频器绑定 9600/8/**N/2**；
+- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4/8 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1，7 号日业变频器绑定 9600/8/**N/2**；
 - EHV u2 默认 9600/8/N/1；u1 由 1 号点表绑定 9600/8/**N/2**（CM530H 手册 F8-01 出厂值）；
 - 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），落盘、重启生效；**换点表编号时 u1 会被新点表整组覆写**（见 3.2.1），手改值不跨表保留。
 
@@ -201,9 +203,10 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 | 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，3 个下行地址，上行 4 点含 2 个派生点） |
 | 6 | 温度传感器点表 | `EPM_temp_sensor_1.0.0` | FC03 读 0x04D9，从站地址固定 0x11，`(raw-400)/10` |
 | 7 | 日业变频器点表 | `EPM_cm530h_1.0.0` | 9600/**8N2**，读运行频率 0x1002，只写通讯设定 0x9000（纯变频器场景，无 DI/DO） |
+| 8 | 安科瑞电表点表 | `EPM_acrel_1.0.0` | FC03 读 0x0000 电能 + 0x008D/0x008E 变比，上行 46401 按 `×0.01×PT×CT` 动态换算 |
 | 9999 | 未配置 | — | 出厂哨兵值：不加载任何点表，只跑网络/MQTT/OTA，等待远程下发编号 |
 
-出厂默认 `point_table_id = 9999`（未配置）；有效值 **2~7**，修改后需重启生效。1 号归 EHV 专用（本机 3DI/1DO + 变频器），EPM 不可选。该参数存放在 `/site_cfg.json`（站点身份）；**换编号时会整组覆写 u1 串口参数**（见 3.2.1）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+出厂默认 `point_table_id = 9999`（未配置）；有效值 **2~8**，修改后需重启生效。1 号归 EHV 专用（本机 3DI/1DO + 变频器），EPM 不可选。该参数存放在 `/site_cfg.json`（站点身份）；**换编号时会整组覆写 u1 串口参数**（见 3.2.1）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
 
 ### 4.2.1 点表 meta 字段
 
@@ -240,7 +243,7 @@ meta = {
 
 | 参数 | 范围 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `point_table_id` | 1~5 | 3 | 选哪套点表 |
+| `point_table_id` | 2~8 / 9999 | 9999 | 选哪套点表 |
 | `up_slave_addr` | 1~247 | 1 | 上位机对本网关的从站地址 |
 | `meter_index` | 1~32 | 1 | 第几台表，每台 +100 寄存器 |
 
@@ -377,6 +380,58 @@ DTSU6606csp 导轨电表（FC03 只读，**2400/8N1**，由 `port_override` 绑�
 
 `meter_index` 每加 1，上行基址 +100：第 2 台为 46501（PDU 6500），第 3 台 46601（PDU 6600）。
 未映射地址（如读 6408）返回异常码 02。
+
+### 4.2.6 安科瑞电表点表（point_table_id=8）
+
+安科瑞三相多功能电能表（标准 Modbus RTU，**9600/8N1**，由 `port_override` 绑定 u1）。上位机侧只规划了 1 个电量点。
+
+**下行（u1，从站地址固定 1，FC03 只读）**
+
+| 地址 | 点位 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| 0x0000~0x0001 | 当前组合有功总电能 | `u32`（高字在前） | 0.01 kWh/LSB；**本工程按「正向有功电能」使用** |
+| 0x008D | 电压变比 PT | `u16` | 内部采集点，不开放上行 |
+| 0x008E | 电流变比 CT | `u16` | 内部采集点，不开放上行 |
+
+> 手册原名是「组合有功总电能」（上位机点位表叫「正向有功电能」），本工程口径已与厂家确认；**不要照手册把地址改成 0x000A**。
+
+**上行（u2）**
+
+| 规划地址 | PDU 地址 | 点位 | 值 |
+| --- | --- | --- | --- |
+| 46401 | 6400 | 正向有功电能 | f32 kWh 只读 = 原始值 × 0.01 × PT × CT |
+
+`meter_index` 每加 1，上行基址 +100：第 2 台 46501、第 3 台 46601、第 4 台 46701（与 3/5 号表一致）。
+一台网关只加载一张点表，因此本表与 3/5 号表共用 `up_base=6400` 不冲突；同一总线上多台同型号表由现场在表上分别设不同通讯地址，网关侧只改 `meter_index` 错开上行地址。
+
+**点表写法（策略只做变比，视图只做单位）**
+
+```lua
+{ id = "energy_forward_raw",
+  downlink = { dev = 1, fc = 3, addr = 0x0000, type = "u32", order = "ABCD", rw = "r" } },
+{ id = "pt_ratio", downlink = { dev = 1, fc = 3, addr = 0x008D, type = "u16", rw = "r" } },
+{ id = "ct_ratio", downlink = { dev = 1, fc = 3, addr = 0x008E, type = "u16", rw = "r" } },
+{ id = "energy_forward_active",
+  from = "energy_forward_raw", strategy = "scale_ptct",
+  args = { pt = "pt_ratio", ct = "ct_ratio" },
+  views = { { reg_type = 3, addr = 0, type = "f32", dir = "r", conv = { k = 0.01 } } } },
+```
+
+- `scale_ptct`（`strategies/scale_ptct.lua`）：运行期通过注入的 `ctx.get()` 读 PT/CT，返回 `值 × PT × CT`；`invertible=false`，只用于"设备原值 → 上位机工程值"单向换算。
+- 视图 `conv.k = 0.01` 负责 0.01kWh → kWh，与变比解耦。
+- 手册算例：`E = 1234 × 0.01 × 10 × 20 = 2468.00 kWh`（`tests/test_pt8_parity.lua` 已覆盖）。
+- 轮询开销：每轮 2 块 —— `0x0000`（2 字）+ `0x008D~0x008E`（2 字，PT/CT 地址连续由 collector 自动合并）。
+
+**异常语义（宁可报错不给错数）**
+
+| 场景 | 46401 返回 |
+| --- | --- |
+| 上电首轮未采完 | `0x06` 从站忙 |
+| PT/CT 采集失败（超时 / CRC / 从机异常） | `0x0B` 目标无响应 |
+| PT/CT 读到 0（现场未设置变比） | `0x0B`，**绝不按 1 静默兜底** |
+| 上位机写 46401 | `0x02`（只读视图） |
+
+**MQTT 侧**：`energy_forward_raw` / `pt_ratio` / `ct_ratio` 三个内部点没有上行视图，但 MQTT 上报按「全部点位」遍历（与 3 号表的 `p` 一致），上位机会多收到这 3 个 tag，按协议总表忽略即可。
 
 ### 4.3 功能码支持
 
@@ -667,7 +722,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | change_check_sec | 5 |
 | report_real_enable | true |
 | report_change_enable | true |
-| point_table_id | 9999（仅 EPM，出厂未配置哨兵值；2=热泵 3=西安电表 4=热表 5=德力西 6=温度传感器 7=日业变频器） |
+| point_table_id | 9999（仅 EPM，出厂未配置哨兵值；2=热泵 3=西安电表 4=热表 5=德力西 6=温度传感器 7=日业变频器 8=安科瑞电表） |
 | up_slave_addr | 1（仅 EPM） |
 | meter_index | 1（仅 EPM） |
 | write_through_en / mqtt_do_en | true |
@@ -740,7 +795,9 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 
 - **scale_factor 当前不参与换算**：master 已支持 `u16/i16/u32/i32/f32` 解码（`core.lua` 提供 `unpack_f32` / `pack_f32_to_words`），但 `scale_factor` 只透传、未参与乘除。若需要单位换算，应在 master 解码后或 report 上报前统一处理；
 - **上行按 `up_type`（缺省=data_type）原值透传**：写了 `up_type` 才会按新类型重新编码（例如 u32→REAL），此时 `up_scale` 才参与乘除。LONG + 小数部分合并成 REAL 目前未实现，需要时再加 `up_add`；
-- **派生点目前只支持"取正/负部 + 饱和"**：`calc` 的 `pos`/`neg` 用于把一个有符号量拆成两个非负上行量（德力西正/反向有功功率）。其它运算（求和、缩放）目前不支持，需要时再扩展 `calc`；
+- **派生点策略目前有两类**：`pos_neg`（把一个有符号量拆成正/负两个非负上行量，用于 3/5 号表功率）与 `scale_ptct`（按运行期读到的 PT/CT 变比放大，用于 8 号表电能）。其它运算（求和、多源运算等）仍需新增策略文件并在 `strategy_registry` 登记；
+- **策略可用 `(nil, errcode)` 表达失败原因**：`point_store` 会把第二返回值当作点位错误码透出（如 `0x0B`），上行读据此回对应异常码；只返回单值的策略行为不变；
+- **无上行视图的内部采集点仍会被 MQTT 上报**：`data_src` 按「全部点位」遍历，不按视图过滤（3 号表的 `p`、8 号表的 `energy_forward_raw`/`pt_ratio`/`ct_ratio` 都会出现在报文里），上位机按协议总表忽略；若以后要求"内部点不报"，需新增点位级过滤标记；
 - **EHV 的 mqtt_do_en 只拦截 MQTT 下行**：Modbus 上位机走 u2 写 DO 不受此开关影响。如需要"什么都不能写 DO"的硬锁死，需新增更狠的开关（如 `do_write_en`）放在 `do_write.lua` 入口处；
 - **上报 store 未就绪时不回 setack**：点表解析失败导致 store.init() 返回 false 时，MQTT 下行 set 会直接 return，服务器等超时无响应。现场通过开机日志判断（"store 初始化失败"）；
 - **设备数据 set 失败不写 sys_last_error**：只有网关参数写入失败才写 sys_last_error。设备数据写入失败（485 超时、tag 只读、值非法等）只体现在 setack 的 fail/not_found 数组里，服务器需在 setack 里查错；
@@ -767,7 +824,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 - **写派生点**：支持上位机对 Real 派生点（热泵 `*_set_temp_up`）反向写回 int16 源点，含 NaN/Inf/越界校验，非法返回 03。
 - **FC10 写前预校验**：多组写寄存器在拿 u1 锁前统一校验，任一组非法则整帧不写，避免“失败帧里前半段已写入”。
 - **3 号电表点表**：37 个点、FC03 只读、`up_base=6400`；电能 f32×0.8、功率派生 f32×0.08。实测下行 37 个寄存器 + PT/CT 读取正常，上行 6400/6402/6404/6406 数值正确。
-- **调试快照**：主站每轮轮询结束打印当前点表全量快照（`DEBUG_DUMP_POINTS`，每行 8 个 `tag=值`），跟随 `point_table_id` 自动切换，2/3/4/5 通用。
+- **调试快照**：主站每轮轮询结束打印当前点表全量快照（`DEBUG_DUMP_POINTS`，每行 8 个 `tag=值`），跟随 `point_table_id` 自动切换，2~8 通用。
 
 ### 2026-11-19 串口等帧无总超时导致 u1 锁可能永久占用
 
