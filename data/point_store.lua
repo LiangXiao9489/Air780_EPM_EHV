@@ -142,12 +142,17 @@ local function eval_derived(p)
             warn("策略未注入 forward", "point_id=" .. tostring(p.id), "strategy=" .. tostring(p.strategy))
             return nil, _M.ERR_NO_STRAT, src_ts
         end
-        local ok, res = pcall(impl.forward, src_v, p.args, { get = _M.get })
+        -- 策略第二返回值可选：策略可用 (nil, errcode) 表达「算不出来」的原因，
+        -- 例如变比点采集失败要透出 0x0B，而不是笼统的 0x04（其余策略仍只返回单值）
+        local ok, res, rerr = pcall(impl.forward, src_v, p.args, { get = _M.get })
         if not ok then
             warn("策略执行失败", "point_id=" .. tostring(p.id), tostring(res))
             return nil, _M.ERR_NO_STRAT, src_ts
         end
         if res == nil then
+            if type(rerr) == "number" then
+                return nil, rerr, src_ts
+            end
             return nil, _M.ERR_NO_STRAT, src_ts
         end
         return res, 0, src_ts
