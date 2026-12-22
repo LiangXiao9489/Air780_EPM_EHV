@@ -17,6 +17,7 @@ local _M = {}
 _M.list = {
     pos_neg   = { invertible = false },   -- 正/负幅值拆分，不可逆
     scale_ptct = { invertible = false },  -- 按 PT/CT 变比放大（运行期读变比寄存器），不可逆
+    signed_ptct = { invertible = false }, -- 符号拆分 + PT/CT 变比 + 单位换算（9 号表），不可逆
     -- 后续新增策略在此登记；函数体在 strategies/ 下以策略名命名的文件中实现
 }
 
@@ -48,6 +49,16 @@ local LOADERS = {
         if not ok or type(mod) ~= "table" then
             if log and log.error then
                 log.error("strategy_registry", "策略文件加载失败", "scale_ptct", tostring(mod))
+            end
+            return nil
+        end
+        return mod
+    end,
+    signed_ptct = function()
+        local ok, mod = pcall(require, "signed_ptct")
+        if not ok or type(mod) ~= "table" then
+            if log and log.error then
+                log.error("strategy_registry", "策略文件加载失败", "signed_ptct", tostring(mod))
             end
             return nil
         end

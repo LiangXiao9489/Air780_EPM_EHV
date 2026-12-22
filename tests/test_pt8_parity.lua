@@ -187,8 +187,9 @@ check("meter_index=2 → 46501 = 2468.0", v2 and math.abs(v2 - 2468.0) < 0.001, 
 -- ---------- 点表注册 ----------
 local pt_index = require "pt_index"
 check("pt_index.load(8) 可用", pt_index.load(8) ~= nil)
+check("pt_index.load(9) 可用", pt_index.load(9) ~= nil)
 check("pt_index.load(1) 返回 nil（EHV 专用不在本表）", pt_index.load(1) == nil)
-check("pt_index.load(9) 返回 nil（未注册编号）", pt_index.load(9) == nil)
+check("pt_index.load(99) 返回 nil（未注册编号）", pt_index.load(99) == nil)
 
 print(string.format("\n===== %s: %d/%d =====", fail == 0 and "ALL PASS" or "HAS FAIL", pass, pass + fail))
 if fail > 0 then os.exit(1) end

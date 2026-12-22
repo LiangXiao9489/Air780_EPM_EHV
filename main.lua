@@ -9,7 +9,7 @@
 require "sys" 
 
 PROJECT = "Project"
-VERSION = "1.261221.1"
+VERSION = "1.261222.3"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
@@ -65,7 +65,7 @@ else
         -- 9999 分支已设置过 data_reason，这里只处理「未注册的其它编号」
         if data_reason == nil then
             data_ok = false
-            data_reason = "点表编号未注册（EPM 已注册 2~7；9999 表示出厂未配置）"
+            data_reason = "点表编号未注册（EPM 已注册 2~9；9999 表示出厂未配置）"
         end
     else
         rt_v2 = require "runtime_v2"
