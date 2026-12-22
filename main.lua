@@ -227,6 +227,10 @@ else
     -- 9. 上行协议：real / change / realIndex（两板共用）
     --    数据层未就绪时 report task 内部会自动等待，不会空转上报
     require "report"
+
+    -- 10. 在线心跳（retained）：/d3/${SN}，连接后立即发一次 + 每 60s 一次
+    --     独立于上报开关，平台用它的 ts 判断设备是否在线
+    require "alive"
 end
 
 sys.run()
