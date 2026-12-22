@@ -296,7 +296,14 @@ function _M.bind_port_params(meta)
     return changed
 end
 
--- 恢复出厂：清空业务配置 → 删除 gateway 文件 → 重启
+-- 恢复出厂前置回调：MQTT 侧注册（清除 broker 上保留的心跳消息等）
+-- 回调里只做"入队"这类轻量动作，真正发出去要靠下面的等待窗口
+local pre_reset_hook
+function _M.set_pre_reset(fn)
+    pre_reset_hook = fn
+end
+
+-- 恢复出厂：清空业务配置 → 删除 gateway 文件 → 删除站点身份中的点表编号 → 重启
 -- 站点身份中：point_table_id 重置为未配置哨兵值（重新等待远程下发），
 --            但保留 up_slave_addr / meter_index，避免多台网关恢复出厂后从站地址冲突
 function _M.factory_reset()
@@ -308,6 +315,15 @@ function _M.factory_reset()
         save_to(SITE_PATH, scfg)
     end
     log.info("config", "业务配置文件已删除，点表已重置为未配置，即将重启...")
+
+    -- 重启前留给外部一次善后机会：MQTT 指令与长按按键两条恢复出厂路径都会走到这里。
+    -- 典型用途是清掉 broker 上的 retained 心跳，否则平台上该 SN 会永久残留一条旧心跳。
+    if pre_reset_hook then
+        pcall(pre_reset_hook)
+        -- 等 QoS1 的 PUBACK 回来再重启；PC 单测环境没有 sys 时跳过等待
+        if sys and sys.wait then sys.wait(800) end
+    end
+
     rtos.reboot()
 end
 

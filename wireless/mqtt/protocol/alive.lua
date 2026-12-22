@@ -23,6 +23,7 @@ broker 会保存该主题最新一条，平台新订阅或重连时立即收到�
 
 local topics = require "topics"
 local sender = require "sender"
+local config = require "config"
 
 local alive = {}
 
@@ -70,6 +71,13 @@ local function alive_task()
     end
 end
 
+-- 清除 broker 上保存的 retained 心跳：MQTT 规范里 retain=1 + 空 payload 即删除该主题保留消息
+-- 设备退网/恢复出厂后必须清一次，否则平台上该 SN 会永久残留一条旧心跳，被误判为"长期离线"
+function alive.clear()
+    sender.publish(topics.UP_ALIVE, "", 1, 1)
+    log.warn("mqtt.alive", "已请求清除 retained 心跳", "topic=" .. topics.UP_ALIVE)
+end
+
 sys.subscribe("MQTT_CONNECTED", function()
     connected = true
     sys.publish(WAKE_TOPIC)
@@ -78,6 +86,10 @@ end)
 sys.subscribe("MQTT_DISCONNECTED", function()
     connected = false
 end)
+
+-- 恢复出厂（MQTT sys_action 指令 / 长按 7 秒按键两条路径都走 config.factory_reset）
+-- 时先清掉 broker 上的保留消息，再由配置层等待 800ms 后重启
+config.set_pre_reset(alive.clear)
 
 sys.taskInit(alive_task)
 
