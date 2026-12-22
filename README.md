@@ -101,7 +101,8 @@ Air780_EPM_EHV/
 │           ├── ack.lua            setack / callack / indexRealAck / otaAck 统一结构
 │           ├── report.lua         real 整点全量 / change 变化 / realIndex 服务器触发
 │           ├── down.lua           下行分发：/s call+set、/scr indexReal、/s2 call+set+ota
-│           └── cfg.lua            网关参数模型：白名单 / 校验 / 落盘 / change 回显（按 profile 裁剪）
+│           ├── cfg.lua            网关参数模型：白名单 / 校验 / 落盘 / change 回显（按 profile 裁剪）
+│           └── alive.lua          在线心跳：/d3 每 60s 发 retained ts；恢复出厂时清空保留消息
 │
 └── tests/                         PC 端 Lua 回归测试（20 个，不参与打包）
 ```
@@ -484,6 +485,7 @@ CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_m
 | 发布 | `/d/${SN}` | 实时数据：`real` / `change` / `callack` / `setack` / `realIndex` |
 | 发布 | `/dcr/${SN}` | 控制应答：`indexRealAck` / `hisAck` / `ctrAck` |
 | 发布 | `/d2/${SN}` | 网关参数：`callack` / `setack` / `change` / `otaDownloadAck` / `otaVerifyAck` |
+| 发布 | `/d3/${SN}` | 在线心跳：`{"ts":"..."}`，qos1 + retain1，连接后立即发 + 每 60s 一次（见 5.9） |
 
 > SN = 16 位大写 hex（UID），所有主题由 `wireless/mqtt/protocol/topics.lua` 统一生成。
 
@@ -556,6 +558,26 @@ CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_m
 - `ts` 缺省 → 该设备全部 tag；
 - `du` 必须在 `0~1800` 秒内，否则回 `indexRealAck fail:["param"]`；
 - 收到后立刻回 ack，立刻发一条 realIndex，之后每 iv 秒发一条，du 秒后停止。
+
+### 5.9 在线心跳（/d3/${SN}，retained）
+
+网关连接成功后立即向 `/d3/${SN}` 发布一次，之后每 60 秒一次，`qos=1`、`retain=1`：
+
+```json
+{"ts":"1797945000"}
+```
+
+- broker 保存该主题最新一条，平台新订阅或重连时立即收到，用 `now - ts` 判断设备是否在线；
+- `ts` 是 unix 秒**字符串**，与上报里 tag 的 `t` 字段风格一致；
+- 校时完成前（`os.time() < 1600000000`）不发布，避免把 2000 年假时间戳写进 retained；
+- 断线期间不发布、不入队，重连后立即补发一条（防止旧心跳挤占 sender 队列、挤掉真实数据）；
+- 不受 `report_real_enable` / `report_change_enable` 影响；
+- 恢复出厂（MQTT `sys_action=factoryReset` 或长按 7 秒）会向同一主题发一条**空 payload + retain=1**，删除 broker 上的保留消息；设备离线时发不出去，属已知限制。
+
+平台侧注意：
+
+1. 离线判定阈值建议 ≥ 3 个周期（180s）：一次 OTA 重启或 4G 重连就有十几秒到几十秒的 `ts` 空洞，阈值取 60~90s 会误报；
+2. retained 重投递时 retain 标志为 1，每次重连都会收到最后一条，不能当新事件重复计数。
 
 ---
 
@@ -703,6 +725,8 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | --- | --- | --- |
 | `/gateway_cfg.json` | 业务参数（串口、上报、MQTT 等） | 删除 |
 | `/site_cfg.json` | 站点身份（`point_table_id` / `up_slave_addr` / `meter_index`） | **保留文件**；其中 `point_table_id` 重置为 9999，`up_slave_addr` / `meter_index` 保留 |
+
+恢复出厂时除删除配置文件外，还会在重启前向 `/d3/${SN}` 发一条空 payload + retain=1 的消息，清除 broker 上保留的在线心跳（设备离线时发不出去，需平台按 `ts` 老化处理）。
 
 `config.lua` 启动时：
 1. 读 `/gateway_cfg.json`：存在则加载，不存在则建**空文件**（不写默认值，保证点表/profile 默认能生效）；
