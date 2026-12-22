@@ -95,7 +95,7 @@ check("freq_sp 视图 = 保持寄存器 0 / f32 / k=0.01 / 读写",
 local ok, ierr = rt.init(raw, { meter_index = 1, up_slave_addr = nil, clock = os.time })
 check("runtime_v2 装配成功", ok == true, ierr)
 check("ready 标记", rt.ready == true)
-check("上行从站地址 = 240", rt.up_devs()[1] == 240, rt.up_devs()[1])
+check("上行从站地址 = 1（点表 meta 默认）", rt.up_devs()[1] == 1, rt.up_devs()[1])
 check("本地采集块 = 4（3DI + DO 回读）", #rt.local_blocks() == 4, #rt.local_blocks())
 
 local blocks = collector.blocks(model)
@@ -112,28 +112,28 @@ check("两块的下行设备号都是 1（变频器）",
       blocks[1] and blocks[1].dev == 1 and blocks[2] and blocks[2].dev == 1,
       blocks[1] and tostring(blocks[1].dev))
 
--- 地址展开：DI 0/1/2，DO 0，都在 240 下
+-- 地址展开：DI 0/1/2，DO 0，都在 1 下（up_slave_addr 缺省取点表 meta 值）
 local names = {}
 for a = 0, 2 do
-    local e = rt.index.lookup(240, 2, a)
+    local e = rt.index.lookup(1, 2, a)
     names[#names + 1] = e and e.point_id or "nil"
 end
 check("DI 0..2 逐地址映射", table.concat(names, ",") == "run_state_fb,fault_alarm,onoff_src_stat",
       table.concat(names, ","))
-local rdo = rt.index.resolve(240, 1, 0, 1, "r")
+local rdo = rt.index.resolve(1, 1, 0, 1, "r")
 check("DO 0 → onoff_cmd", rdo and rdo[1].point_id == "onoff_cmd", rdo and rdo[1].point_id)
 
-local e_ai = rt.index.lookup(240, 4, 3200)
+local e_ai = rt.index.lookup(1, 4, 3200)
 check("AI 3200 → freq_fb", e_ai and e_ai.point_id == "freq_fb", e_ai and e_ai.point_id)
-local e_ao = rt.index.lookup(240, 3, 0)
+local e_ao = rt.index.lookup(1, 3, 0)
 check("AO 0 → freq_sp", e_ao and e_ao.point_id == "freq_sp", e_ao and e_ao.point_id)
-check("AI 基址之外未映射", rt.index.lookup(240, 4, 3202) == nil)
-check("AO 1 未映射（f32 只占 0..1）", rt.index.lookup(240, 3, 2) == nil)
+check("AI 基址之外未映射", rt.index.lookup(1, 4, 3202) == nil)
+check("AO 1 未映射（f32 只占 0..1）", rt.index.lookup(1, 3, 2) == nil)
 
 -- ============================================================
 -- 2. 未采集前：读应返回 0x06（从站忙，尚未采集）
 -- ============================================================
-local w, c = rt.read(240, 2, 0, 1)
+local w, c = rt.read(1, 2, 0, 1)
 check("未采样读 DI → 0x06", w == nil and c == 0x06, "code=" .. tostring(c))
 
 -- ============================================================
@@ -147,7 +147,7 @@ for _, blk in ipairs(rt.local_blocks()) do
     rt.on_poll(blk, { v }, 0)
 end
 
-local di0 = rt.read(240, 2, 0, 3)
+local di0 = rt.read(1, 2, 0, 3)
 check("采样后读 DI 0..2", di0 and di0[1] == 1 and di0[2] == 0 and di0[3] == 1,
       di0 and table.concat(di0, ","))
 check("语义值 run_state_fb = 1", rt.get("run_state_fb") == 1, rt.get("run_state_fb"))
@@ -155,9 +155,9 @@ check("语义值 run_state_fb = 1", rt.get("run_state_fb") == 1, rt.get("run_sta
 -- ============================================================
 -- 4. 变频器轮询入库：0x1002 = 5000 → 33201 读出 50.0Hz
 -- ============================================================
-check("未轮询读 33201 → 0x06", select(2, rt.read(240, 4, 3200, 2)) == 0x06)
+check("未轮询读 33201 → 0x06", select(2, rt.read(1, 4, 3200, 2)) == 0x06)
 rt.store.write_down("freq_fb", { 5000 }, 0)
-local wf = rt.read(240, 4, 3200, 2)
+local wf = rt.read(1, 4, 3200, 2)
 local vf = wf and codec.decode("f32", wf, { order = "ABCD" })
 check("33201 解码 = 50.0Hz", vf and math.abs(vf - 50.0) < 0.0001, vf)
 
@@ -171,26 +171,26 @@ rt.set_writer(function(p, words)
     return true
 end)
 
-local okw = rt.write(240, 1, 0, { 1 })
+local okw = rt.write(1, 1, 0, { 1 })
 check("FC05 写线圈成功", okw == true)
 check("writer 收到 local_gpio ch=1 v=1", wrote[1] and wrote[1].id == "onoff_cmd"
       and wrote[1].kind == "local_gpio" and wrote[1].ch == 1 and wrote[1].v == 1,
       wrote[1] and (wrote[1].id .. "/" .. tostring(wrote[1].ch) .. "/" .. tostring(wrote[1].v)))
-local wr = rt.read(240, 1, 0, 1)
+local wr = rt.read(1, 1, 0, 1)
 check("写后读回 = 1", wr and wr[1] == 1, wr and wr[1])
 
 -- ============================================================
 -- 6. 写：频率给定 FC10 写 2 寄存器（f32 45.0）→ 写穿透 0x9000
 -- ============================================================
 wrote = {}
-local okf, ferr = rt.write(240, 3, 0, { 0x4234, 0x0000 })   -- f32 45.0
+local okf, ferr = rt.write(1, 3, 0, { 0x4234, 0x0000 })   -- f32 45.0
 check("FC10 写 40001 (f32 45.0) 成功", okf == true, ferr)
 check("writer 收到 modbus_rtu 0x9000 u16=4500",
       wrote[1] and wrote[1].id == "freq_sp" and wrote[1].kind == "modbus_rtu"
       and wrote[1].dev == 1 and wrote[1].addr == 0x9000 and wrote[1].v == 4500,
       wrote[1] and (wrote[1].kind .. "/" .. tostring(wrote[1].addr) .. "/" .. tostring(wrote[1].v)))
 
-local wrb = rt.read(240, 3, 0, 2)
+local wrb = rt.read(1, 3, 0, 2)
 local vrb = wrb and codec.decode("f32", wrb, { order = "ABCD" })
 check("写后回读 40001 = 45.0（开放回读）", vrb and math.abs(vrb - 45.0) < 0.0001, vrb)
 
@@ -199,7 +199,7 @@ check("写后回读 40001 = 45.0（开放回读）", vrb and math.abs(vrb - 45.0
 -- ============================================================
 local mok, mreason = rt.mqtt_set(1, "onoff_cmd", 0)
 check("MQTT 写 onoff_cmd 成功", mok == true, mreason)
-check("MQTT 写后读回 = 0", (rt.read(240, 1, 0, 1) or {})[1] == 0)
+check("MQTT 写后读回 = 0", (rt.read(1, 1, 0, 1) or {})[1] == 0)
 
 local ds1 = require "data_src"
 check("点表声明 up_dev_id = 1", rt.model.meta.up_dev_id == 1, rt.model.meta.up_dev_id)
@@ -213,16 +213,16 @@ check("has_tag(240,'run_state_fb') = false（240 不进 MQTT）", ds1.has_tag(24
 -- ============================================================
 -- 8. 非法写：只读 DI / 只读频率反馈 / 未映射地址 / 未知 tag
 -- ============================================================
-local wok, wcode = rt.write(240, 2, 0, { 1 })
+local wok, wcode = rt.write(1, 2, 0, { 1 })
 check("写只读 DI → 0x02", wok == nil and wcode == 0x02, "code=" .. tostring(wcode))
 
-local wok4, wcode4 = rt.write(240, 4, 3200, { 0x4248, 0x0000 })
+local wok4, wcode4 = rt.write(1, 4, 3200, { 0x4248, 0x0000 })
 check("写只读频率反馈 33201 → 0x02", wok4 == nil and wcode4 == 0x02, "code=" .. tostring(wcode4))
 
-local wok2, wcode2 = rt.write(240, 1, 5, { 1 })
+local wok2, wcode2 = rt.write(1, 1, 5, { 1 })
 check("写未映射线圈地址 → 0x02", wok2 == nil and wcode2 == 0x02, "code=" .. tostring(wcode2))
 
-local wok3, wcode3 = rt.write(240, 1, 0, { 1, 0 })
+local wok3, wcode3 = rt.write(1, 1, 0, { 1, 0 })
 check("跨到未映射地址(0,1) → 0x02", wok3 == nil and wcode3 == 0x02, "code=" .. tostring(wcode3))
 
 local mok2, mreason2 = rt.mqtt_set(1, "no_such_tag", 1)
@@ -233,12 +233,12 @@ check("MQTT 未知 tag → not_found", mok2 == false and mreason2 == "not_found"
 -- ============================================================
 local ok2 = rt.init(raw, { meter_index = 2, clock = os.time })
 check("meter_index=2 装配", ok2 == true)
-local e2 = rt.index.lookup(240, 2, 100)
+local e2 = rt.index.lookup(1, 2, 100)
 check("DI 基址偏移到 100", e2 ~= nil and e2.point_id == "run_state_fb")
-check("DI 0 已不再映射", rt.index.lookup(240, 2, 0) == nil)
-check("DO 基址偏移到 100", rt.index.lookup(240, 1, 100) ~= nil)
-check("AI 基址偏移到 3300", rt.index.lookup(240, 4, 3300) ~= nil)
-check("AO 基址偏移到 100", rt.index.lookup(240, 3, 100) ~= nil)
+check("DI 0 已不再映射", rt.index.lookup(1, 2, 0) == nil)
+check("DO 基址偏移到 100", rt.index.lookup(1, 1, 100) ~= nil)
+check("AI 基址偏移到 3300", rt.index.lookup(1, 4, 3300) ~= nil)
+check("AO 基址偏移到 100", rt.index.lookup(1, 3, 100) ~= nil)
 local b2 = collector.blocks(model)
 check("meter_index 不影响下行设备号（仍是 1）", b2[1] and b2[1].dev == 1, b2[1] and b2[1].dev)
 

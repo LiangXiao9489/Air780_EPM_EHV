@@ -5,9 +5,10 @@
 @date    2026.11.12
 @usage
 本文件负责"向一个或多个主题发布 JSON"：
-1、其他模块调 sender.publish(topic, payload, qos, cb, cb_para) 把数据放进 send_queue；
-   也可以用 sys.publish("SEND_DATA_REQ", {topic=..., payload=..., qos=..., cb=..., cb_para=...})；
+1、其他模块调 sender.publish(topic, payload, qos, retain, cb, cb_para) 把数据放进 send_queue；
+   也可以用 sys.publish("SEND_DATA_REQ", {topic=..., payload=..., qos=..., retain=..., cb=..., cb_para=...})；
    topic 由调用方决定，所以天然支持多上行主题；
+   retain 缺省为 0（普通消息），只有在线心跳这类需要 broker 存档的消息才传 1；
 2、sender task 一次只发一条，qos>0 要等到 PUBLISH_OK 才发下一条，保证顺序；
    qos0 没有 PUBACK，publish 返回即视为成功，继续发下一条；
    qos>0 等待 ACK 超过 ACK_TIMEOUT_MS 会按失败重试，超过 MAX_RETRY 则丢弃，避免堵死队列；
@@ -16,7 +17,7 @@
 4、队列有上限，满了丢最旧的一条并回调失败，避免离线期间无限增长。
 
 本文件的对外接口：
-1、sender.publish(topic, payload, qos, cb, cb_para)
+1、sender.publish(topic, payload, qos, retain, cb, cb_para)
 2、sender.TASK_NAME：task 名，供 basic.lua 投递 "MQTT_EVENT" 消息
 
 注意事项：
@@ -40,7 +41,7 @@ local ACK_TIMEOUT_MS = 10000
 local ACK_POLL_MS = 1000
 
 -- 发送队列，元素结构：
--- {topic=string, payload=string, qos=number, cb=function|nil, cb_para=any, retry=number, msgid=number}
+-- {topic=string, payload=string, qos=number, retain=number, cb=function|nil, cb_para=any, retry=number, msgid=number}
 local send_queue = {}
 
 -- 正在等待 PUBACK 的数据项（qos>0 时有效；qos0 不进这里）
@@ -58,7 +59,7 @@ end
 local function publish_item(mqtt_client)
     while #send_queue > 0 do
         local item = table.remove(send_queue, 1)
-        local result = mqtt_client:publish(item.topic, item.payload, item.qos)
+        local result = mqtt_client:publish(item.topic, item.payload, item.qos, item.retain or 0)
 
         if result then
             if item.qos == 0 then
@@ -168,7 +169,8 @@ local function sender_task_func()
 end
 
 -- 对外发送接口：topic 由调用方指定，支持多上行主题
-function sender.publish(topic, payload, qos, cb, cb_para)
+-- retain：1=broker 存档该主题最新一条（在线心跳用），其它值一律按 0 普通消息处理
+function sender.publish(topic, payload, qos, retain, cb, cb_para)
     if type(topic) ~= "string" or topic == "" or type(payload) ~= "string" then
         log.error("mqtt.send", "invalid topic or payload")
         if cb then
@@ -179,6 +181,9 @@ function sender.publish(topic, payload, qos, cb, cb_para)
 
     if qos ~= 0 and qos ~= 1 and qos ~= 2 then
         qos = 0
+    end
+    if retain ~= 1 then
+        retain = 0
     end
 
     -- 队列满：丢最旧的一条并回调失败
@@ -192,6 +197,7 @@ function sender.publish(topic, payload, qos, cb, cb_para)
         topic = topic,
         payload = payload,
         qos = qos,
+        retain = retain,
         cb = cb,
         cb_para = cb_para,
     }
@@ -205,7 +211,7 @@ sys.subscribe("SEND_DATA_REQ", function(req)
         log.error("mqtt.send", "SEND_DATA_REQ need table param")
         return
     end
-    sender.publish(req.topic, req.payload, req.qos, req.cb, req.cb_para)
+    sender.publish(req.topic, req.payload, req.qos, req.retain, req.cb, req.cb_para)
 end)
 
 sys.taskInitEx(sender_task_func, sender.TASK_NAME)

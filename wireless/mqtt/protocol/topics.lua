@@ -38,6 +38,9 @@ topics.SUB_TABLE = {
 topics.UP_DATA         = "/d/" .. SN    -- 实时数据：real / change / callack / setack / realIndex
 topics.UP_CONTROL_ACK  = "/dcr/" .. SN  -- 控制应答：indexRealAck / hisAck / ctrAck
 topics.UP_CFG          = "/d2/" .. SN   -- 网关自身参数：callack / setack / change
+-- 在线心跳：qos=1、retain=1，payload 为 {"ts":"<unix 秒字符串>"}
+-- retain 由 broker 保存最新一条，平台新订阅/重连时立即收到，用 ts 新鲜度判断在线
+topics.UP_ALIVE        = "/d3/" .. SN
 
 -- 以后扩展用（占位）
 -- topics.UP_OTA    = "/do/" .. SN
