@@ -1,8 +1,8 @@
 --[[
 @module  slave
 @summary Modbus 从站（上行，走 u2 串口，两板共用；新模型 runtime_v2 单栈）
-@version 3.0
-@date    2026.12.12
+@version 3.1
+@date    2026.12.23
 @usage
 1. require 即启动：等 u2 上的 Modbus 请求
 2. 从站地址白名单 = 点表视图展开后的上行从站地址 + 广播 0x00
@@ -15,10 +15,13 @@
 5. 写多个线圈（0x0F）：逐位归一成 0/1 后交给同一管线
 6. 写多个寄存器（0x10）：允许一条请求跨多个视图（每段必须完整覆盖）
 7. 不支持的功能码直接返回 0x01（非法功能码）
+8. 应答延时：u2_reply_delay_ms（/s2 可调，实时生效，默认 0 = 立即回包）
+   —— 处理完成后先等这么久再回 u2，用于适配要求"慢应答"的上位机
 ]]
 local uart485 = require "hardware"
 local core    = require "core"
 local rt      = require "runtime_v2"
+local config  = require "config"
 
 -- ============================================================
 -- 从站地址白名单：点表视图展开后的上行地址 + 广播 0x00
@@ -186,6 +189,13 @@ sys.taskInit(function()
         end
 
         if resp and not req.broadcast then
+            -- 应答延时（u2_reply_delay_ms，默认 0）：处理已完成、写已落值，只是晚一点回包
+            -- 等待期间接收回调照常收数（u2 不清 rx），不会丢下一笔请求
+            local delay_ms = tonumber(config.get("u2_reply_delay_ms")) or 0
+            if delay_ms > 0 then
+                log.debug("slave", "应答延时", delay_ms .. "ms")
+                sys.wait(delay_ms)
+            end
             uart485.u2_send(resp)
         end
 

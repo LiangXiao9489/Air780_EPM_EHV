@@ -66,6 +66,10 @@ DEFAULT_CFG.change_check_sec    = 5   -- 变化数据检测周期（秒）
 DEFAULT_CFG.report_real_enable   = true
 DEFAULT_CFG.report_change_enable = true
 
+-- 从站应答延时（毫秒）：u2 收到请求并处理完成后，再等这么久才回包
+-- 默认 0 = 立即回包；用于适配要求"慢应答"的上位机，实时生效（无需重启）
+DEFAULT_CFG.u2_reply_delay_ms = 0
+
 -- 写使能（名字按板型）
 DEFAULT_CFG[profile.write_enable_key] = true
 

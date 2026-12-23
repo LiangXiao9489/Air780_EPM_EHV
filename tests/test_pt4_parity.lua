@@ -81,13 +81,13 @@ local sum = 0
 for _, b in ipairs(blocks) do sum = sum + b.qty end
 check("轮询寄存器总数 = 12", sum == 12, sum)
 
--- ---------- 原值透传（关键回归） ----------
--- u32 超过 2^24，若走语义值重编码会丢精度；透传必须逐字一致
-rt.store.write_down("heat_net", { 0x1234, 0x5678 }, 0)
+-- ---------- 累计量：下行 LONG(u32) → 上行 Real(f32) 转换（按上位机协议） ----------
+-- 上位机协议 44801/44805 声明为 Real，热表实际是 LONG，由网关重编码成浮点
+rt.store.write_down("heat_net", { 0x1234, 0x5678 }, 0)   -- u32 = 305419896
 local w, code = rt.read(1, 3, 4800, 2)
-check("u32 大值原值透传", w and w[1] == 0x1234 and w[2] == 0x5678,
+check("u32 累计热量转 f32", w and w[1] == 0x4D91 and w[2] == 0xA2B4,
       w and string.format("%04X %04X code=%s", w[1], w[2], tostring(code)))
-check("u32 语义值", select(1, rt.get("heat_net")) == 0x12345678,
+check("u32 语义值不变", select(1, rt.get("heat_net")) == 0x12345678,
       select(1, rt.get("heat_net")))
 
 -- f32 NaN 载荷：重编码会被规范化（低字变 0），透传必须保留原始低字
@@ -104,20 +104,21 @@ check("f32 正常值透传", w3 and w3[1] == 0x4123 and w3[2] == 0x4567,
 
 -- 跨 6 个视图一次读（上位机常见行为）
 rt.store.write_down("heat_flow", { 0x4000, 0x0000 }, 0)   -- 2.0
-rt.store.write_down("flow_net",  { 0x0000, 0x03E8 }, 0)   -- 1000
+rt.store.write_down("flow_net",  { 0x0000, 0x03E8 }, 0)   -- 1000 → f32 0x447A 0x0000
 rt.store.write_down("temp_return", { 0x4248, 0x0000 }, 0) -- 50.0
 local w4 = rt.read(1, 3, 4800, 12)
 check("跨 6 视图一次读成功", w4 ~= nil and #w4 == 12, w4 and #w4)
-check("跨视图内容正确", w4 and w4[1] == 0x1234 and w4[3] == 0x4000 and w4[5] == 0x0000
+check("跨视图内容正确", w4 and w4[1] == 0x4D91 and w4[3] == 0x4000 and w4[5] == 0x447A
       and w4[9] == 0x4248,
       w4 and "首值异常")
 
 -- ---------- meter_index 偏移 ----------
 local ok2, e3 = rt.init(raw, { meter_index = 2, up_slave_addr = 1, clock = os.time })
 check("meter_index=2 装配成功", ok2 == true, e3)
-rt.store.write_down("heat_net", { 0, 1 }, 0)
+rt.store.write_down("heat_net", { 0, 0x03E8 }, 0)   -- u32 = 1000 → f32 0x447A 0x0000
 local w5 = rt.read(1, 3, 4900, 2)
-check("meter_index=2 基址 4900", w5 ~= nil and w5[2] == 1, w5 and string.format("%04X", w5[2]))
+check("meter_index=2 基址 4900", w5 ~= nil and w5[1] == 0x447A,
+      w5 and string.format("%04X %04X", w5[1], w5[2]))
 check("meter_index=2 旧基址 4800 不映射", rt.read(1, 3, 4800, 2) == nil)
 
 -- ---------- 只读与未映射 ----------

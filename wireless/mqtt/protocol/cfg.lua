@@ -54,6 +54,8 @@ local REG = {
     -- 主动上行开关：1=开启 0=关闭（默认关闭）
     report_real_enable   = { type = "bool" },
     report_change_enable = { type = "bool" },
+    -- 从站应答延时：处理完成后延时这么久再回包，0 = 立即回包（实时生效，不标记重启）
+    u2_reply_delay_ms    = { type = "number", min = 0, max = 2000 },
 }
 
 -- 全量读取时的输出顺序（Lua 表无序，固定顺序方便平台对比）
@@ -80,6 +82,7 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "upload_interval_min"
 PARAM_ORDER[#PARAM_ORDER + 1] = "change_check_sec"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_real_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
+PARAM_ORDER[#PARAM_ORDER + 1] = "u2_reply_delay_ms"
 
 -- 站点身份，存 /site_cfg.json（恢复出厂保留），修改后重启生效
 -- EPM：点表编号(point_table_id) + 网关对上位机地址(up_slave_addr) + 台号(meter_index)

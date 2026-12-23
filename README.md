@@ -202,7 +202,7 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 | 1 | 循环泵点表（EHV 专用） | `EHV_circulating_pump_2.0.0` | 3DI + 1DO（本机 GPIO）+ CM530H 变频器 2 点（u1 轮询/写），上位机视为一台设备 |
 | 2 | 热泵点表 | `EPM_heat_pump_2.0.0` | 邦普热泵 15 源点 + 5 个上行 Real 派生点，四段分区 |
 | 3 | 西安电表点表 | `EPM_meter_3.0.0` | FC03 只读，仅 3 个下行地址（0x07/0x1D/0x1F），上行 4 点 f32 |
-| 4 | 热表点表 | `EPM_heat_meter_2.0.0` | FC03 只读，6 点 / 12 寄存器 / 4 个地址块，上行 6 点原值透传 |
+| 4 | 热表点表 | `EPM_heat_meter_2.1.0` | FC03 只读，6 点 / 12 寄存器 / 4 个地址块；上行 6 点中 4 点原值透传，累计热量/累计流量按协议 u32 → f32 输出 |
 | 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，3 个下行地址，上行 4 点含 2 个派生点） |
 | 6 | 温度传感器点表 | `EPM_temp_sensor_1.0.0` | FC03 读 0x04D9，从站地址固定 0x11，`(raw-400)/10` |
 | 7 | 日业变频器点表 | `EPM_cm530h_1.0.0` | 9600/**8N2**，读运行频率 0x1002，只写通讯设定 0x9000（纯变频器场景，无 DI/DO） |
@@ -336,12 +336,13 @@ meta = {
 - 下行：从机地址 1，寄存器 1~36，18 个点位各占 2 个寄存器
 - 数据类型：`REAL4`（IEEE754 单精度）、`LONG`（32 位无符号整数）
 - 上行：只映射 6 个点，其余 12 个点位 `n_addr` 为空（仅采集，MQTT 可见）
+- 上行类型：4 个 REAL4 点（瞬时量/温度）原值透传；**累计热量 / 累计流量在热表里是 `LONG`(u32)，而上位机协议（44801 / 44805）声明为 `Real`，网关按 u32 → f32 重新编码输出**，上位机按浮点解析即可（MQTT 仍为 u32 原始整数；f32 有效位 24 位，原始值超过 1677 万后会有 ±1 个原始单位取整）
 
 | 上行偏移 | 上位机地址（meter_index=1） | 点位 | 来源 |
 | --- | --- | --- | --- |
-| 0 | 44801（PDU 4800） | 累计热量 | `heat_net`（LONG） |
+| 0 | 44801（PDU 4800） | 累计热量 | `heat_net`（LONG → 上行 f32） |
 | 2 | 44803（PDU 4802） | 瞬时热量 | `heat_flow`（REAL4） |
-| 4 | 44805（PDU 4804） | 累计流量 | `flow_net`（LONG） |
+| 4 | 44805（PDU 4804） | 累计流量 | `flow_net`（LONG → 上行 f32） |
 | 6 | 44807（PDU 4806） | 瞬时流量 | `flow`（REAL4） |
 | 8 | 44809（PDU 4808） | 回水温度 | `temp_return`（REAL4） |
 | 10 | 44811（PDU 4810） | 供水温度 | `temp_supply`（REAL4） |
@@ -659,6 +660,7 @@ upload_interval_min
 change_check_sec
 report_real_enable
 report_change_enable
+u2_reply_delay_ms
 write_through_en
 
 # EPM 站点身份（存 /site_cfg.json，恢复出厂保留）
@@ -675,6 +677,7 @@ upload_interval_min
 change_check_sec
 report_real_enable
 report_change_enable
+u2_reply_delay_ms
 mqtt_do_en
 local_sample_ms      (requires_reboot)
 ```
@@ -801,6 +804,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | change_check_sec | 5 |
 | report_real_enable | true |
 | report_change_enable | true |
+| u2_reply_delay_ms | 0（从站应答延时，0 = 立即回包，实时生效） |
 | point_table_id | 9999（仅 EPM，出厂未配置哨兵值；2=热泵 3=西安电表 4=热表 5=德力西 6=温度传感器 7=日业变频器 8=安科瑞电表 9=环宇电气电表） |
 | up_slave_addr | 1（仅 EPM） |
 | meter_index | 1（仅 EPM） |
@@ -810,7 +814,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 ### 复位后生效的参数
 
 串口波特率/数据位/停止位/校验位、`local_sample_ms`，以及 EPM 的 `point_table_id` / `up_slave_addr` / `meter_index`，修改后需重启才生效（`sys_need_reboot="1"`）。
-上报周期、变化检测周期、上报开关**不需要重启**（每轮循环重读参数）。
+上报周期、变化检测周期、上报开关、从站应答延时 `u2_reply_delay_ms` **不需要重启**（每轮循环或每笔应答实时重读参数）。
 
 ---
 

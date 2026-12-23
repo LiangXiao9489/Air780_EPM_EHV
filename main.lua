@@ -9,7 +9,7 @@
 require "sys" 
 
 PROJECT = "Project"
-VERSION = "1.261222.3"
+VERSION = "1.261223.2"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
