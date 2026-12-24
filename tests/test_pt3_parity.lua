@@ -154,7 +154,7 @@ else
 
         -- 倍率检查
         local eE = idx.lookup(1, 3, 6400)
-        check("电能倍率 k=0.8", eE and eE.view.conv.k == 0.8,
+        check("电能视图无倍率 k=1（原值）", eE and eE.view.conv.k == 1,
             eE and tostring(eE.view.conv.k) or "nil")
         local eP = idx.lookup(1, 3, 6404)
         check("功率视图无倍率 k=1（换算已在 p 的策略里）", eP and eP.view.conv.k == 1,
@@ -179,11 +179,11 @@ else
         check("point_store 初始化", ok == true)
         uplink_read.init(idx, point_store)
 
-        -- 电能：raw 0x00010000 = 65536 → ×0.8 = 52428.8 kWh
+        -- 电能：raw 0x00010000 = 65536 → 原值透传 65536（现场：表显示 22095，上位机读 22095）
         point_store.write_down("energy_forward_active", { 0x0001, 0x0000 }, 0)
         local w = uplink_read.read(1, 3, 6400, 2)
         local v = w and codec.decode("f32", w, { order = "ABCD" })
-        check("电能 65536 × 0.8 = 52428.8", v ~= nil and math.abs(v - 52428.8) < 0.01,
+        check("电能 65536 原值输出 65536", v ~= nil and math.abs(v - 65536) < 0.01,
             "got " .. tostring(v))
 
         -- 功率：p_raw = 1234 → 工程值 123.4；正向 123.4，反向 0

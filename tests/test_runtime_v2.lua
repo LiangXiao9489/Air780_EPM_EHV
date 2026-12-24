@@ -61,7 +61,7 @@ local vr = wr and codec.decode("f32", wr, { order = "ABCD" })
 check("上位机读反向功率 123.4", vr ~= nil and math.abs(vr - 123.4) < 0.001, "got " .. tostring(vr))
 local we = rt.read(1, 3, 6400, 2)
 local ve = we and codec.decode("f32", we, { order = "ABCD" })
-check("上位机读电能 52428.8", ve ~= nil and math.abs(ve - 52428.8) < 0.01, "got " .. tostring(ve))
+check("上位机读电能 65536（原值）", ve ~= nil and math.abs(ve - 65536) < 0.01, "got " .. tostring(ve))
 
 -- 4. 表3 全只读：MQTT 写应被拒
 local wok, reason = rt.mqtt_set(1, "energy_forward_active", 220)
