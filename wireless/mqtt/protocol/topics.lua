@@ -46,4 +46,6 @@ topics.UP_ALIVE        = "/d3/" .. SN
 -- topics.UP_OTA    = "/do/" .. SN
 -- topics.SUB_OTA   = "/so/" .. SN
 
+topics.UP_TRACE = "/d4/" .. SN  -- U1/U2 Modbus 抓包，QoS 0，不保留
+
 return topics

@@ -151,8 +151,10 @@ local function port_wait_response(port, timeout_ms)
         if mcu.ticks() - t1 > timeout_ms then
             log.warn("485", "wait_response", port.name .. " 帧未结束，强制丢弃",
                      "len=" .. #port.resp_buffer, "waited_ms=" .. (mcu.ticks() - t1))
+            -- 第三个返回值仅供诊断，保留前 257 字节以便标记超过 RTU 上限的残帧。
+            local partial = port.resp_buffer:sub(1, 257)
             port.resp_buffer = nil
-            return nil, -1
+            return nil, -1, partial
         end
     until port.resp_buffer and #port.resp_buffer == last_len
 

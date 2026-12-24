@@ -6,7 +6,7 @@
 @date    2026.12.14
 @usage   lua tests/test_cfg_sentinel.lua
 ]]
-package.path = "./?.lua;./data/?.lua;./board/?.lua;./pt/?.lua;./wireless/mqtt/?.lua;./wireless/mqtt/protocol/?.lua;" .. package.path
+package.path = "./?.lua;./data/?.lua;./modbus/?.lua;./board/?.lua;./pt/?.lua;./wireless/mqtt/?.lua;./wireless/mqtt/protocol/?.lua;" .. package.path
 
 -- ===== 设备环境桩 =====
 log     = { info = function() end, warn = function() end, error = function() end, debug = function() end }

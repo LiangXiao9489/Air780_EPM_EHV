@@ -22,6 +22,7 @@ local uart485 = require "hardware"
 local core    = require "core"
 local rt      = require "runtime_v2"
 local config  = require "config"
+local trace   = require "modbus_trace"
 
 -- ============================================================
 -- 从站地址白名单：点表视图展开后的上行地址 + 广播 0x00
@@ -149,18 +150,22 @@ sys.taskInit(function()
              "广播=0x00")
 
     while true do
-        local adu = uart485.u2_wait_response(60000)
+        local adu, _, partial = uart485.u2_wait_response(60000)
         if not adu then
+            if partial then trace.slave(trace.start("slave"), partial, nil, "frame_timeout") end
             goto continue
         end
 
+        local mark = trace.start("slave")
         local req, err = core.decode_request(adu)
         if not req then
+            trace.slave(mark, adu, nil, nil, err)
             log.warn("slave", "解请求失败 err=0x" .. string.format("%02X", err))
             goto continue
         end
 
         if not accepted_dev[req.dev_id] then
+            trace.slave(mark, adu, nil, "ignored")
             goto continue
         end
 
@@ -196,7 +201,12 @@ sys.taskInit(function()
                 log.debug("slave", "应答延时", delay_ms .. "ms")
                 sys.wait(delay_ms)
             end
-            uart485.u2_send(resp)
+            local sent = uart485.u2_send(resp)
+            local status
+            if not sent then status = "send_error" end
+            trace.slave(mark, adu, resp, status)
+        else
+            trace.slave(mark, adu, nil, req.broadcast and "broadcast" or "no_reply")
         end
 
         ::continue::

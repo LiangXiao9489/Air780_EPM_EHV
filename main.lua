@@ -9,7 +9,7 @@
 require "sys" 
 
 PROJECT = "Project"
-VERSION = "1.261223.5"
+VERSION = "1.261224.1"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
@@ -111,6 +111,7 @@ else
         -- 485 写穿透：EPM 的 u1 接仪表/电表/热表，EHV 的 u1 接变频器，组帧逻辑完全一致
         local core = require "core"
         local uart_lock = require "uart_lock"
+        local trace = require "modbus_trace"
 
         local function write_485(p, words)
             local dl = p.downlink
@@ -153,15 +154,18 @@ else
                 log.warn("main", "写穿透 获取 u1 锁超时")
                 return nil, 0x0B
             end
-            hardware.u1_send(adu)
-            local resp_adu = hardware.u1_wait_response(2000)
+            local mark = trace.start("write")
+            local sent = hardware.u1_send(adu)
+            local resp_adu, _, partial = hardware.u1_wait_response(2000)
             uart_lock.unlock()
 
             if not resp_adu then
+                trace.master(mark, sent, adu, partial, nil, nil, true)
                 log.warn("main", "写穿透 超时 dev=" .. tostring(dl.dev) .. " addr=" .. tostring(dl.addr))
                 return nil, 0x0B
             end
             local resp, err = core.decode_response(resp_adu, fc)
+            trace.master(mark, sent, adu, resp_adu, resp, err)
             if not resp then
                 log.warn("main", "写穿透 解帧失败 内部错误=0x" .. string.format("%02X", err))
                 return nil, 0x04

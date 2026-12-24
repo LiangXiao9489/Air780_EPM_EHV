@@ -39,6 +39,7 @@ local board   = require "board"
 local profile = board.profile
 local pt_index = require "pt_index"
 
+local trace = require "modbus_trace"
 local cfg = {}
 
 -- ============================================================
@@ -49,6 +50,9 @@ local cfg = {}
 -- requires_reboot  写入后必须重启才生效（内部元数据，不是可读 tag）
 -- ============================================================
 local REG = {
+    modbus_trace_enable = { type = "number", min = 0, max = 1, trace = true },
+    modbus_trace_minutes = { type = "number", min = 1, max = 60, trace = true },
+    modbus_trace_port = { type = "string", enum = {u1=true, u2=true, both=true}, trace = true },
     upload_interval_min = { type = "number", min = 1,  max = 60 },
     change_check_sec    = { type = "number", min = 1,  max = 60 },
     -- 主动上行开关：1=开启 0=关闭（默认关闭）
@@ -83,6 +87,9 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "change_check_sec"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_real_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "report_change_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "u2_reply_delay_ms"
+PARAM_ORDER[#PARAM_ORDER + 1] = "modbus_trace_enable"
+PARAM_ORDER[#PARAM_ORDER + 1] = "modbus_trace_minutes"
+PARAM_ORDER[#PARAM_ORDER + 1] = "modbus_trace_port"
 
 -- 站点身份，存 /site_cfg.json（恢复出厂保留），修改后重启生效
 -- EPM：点表编号(point_table_id) + 网关对上位机地址(up_slave_addr) + 台号(meter_index)
@@ -187,7 +194,7 @@ end
 local function tag_of(key)
     if REG[key] then
         return {
-            v = tostring(config.get(key)),
+            v = tostring(REG[key].trace and trace.get(key) or config.get(key)),
         }
     end
 
@@ -278,6 +285,7 @@ function cfg.on_set(dev_key, body)
     local changed = {}          -- tag -> 新值字符串
     local fail_tags = {}
     local not_found_tags = {}
+    local trace_values, trace_invalid = {}, false
     local reboot_before = pending_reboot
     local action_req = nil       -- 待执行动作（reboot / factoryReset）
 
@@ -299,8 +307,11 @@ function cfg.on_set(dev_key, body)
                 local val, code = validate(meta, raw)
                 if code ~= nil then
                     fail_tags[#fail_tags + 1] = tag
+                    if meta.trace then trace_invalid = true end
                     last_error = code
                     log.warn("mqtt.cfg", "set 值非法", tag, tostring(raw), code)
+                elseif meta.trace then
+                    trace_values[tag] = val
                 else
                     local old = config.get(tag)
                     config.set(tag, val)
@@ -337,6 +348,22 @@ function cfg.on_set(dev_key, body)
                 -- 本板没有的参数（例如 EHV 的 u1_baudrate）也走这里
                 not_found_tags[#not_found_tags + 1] = tag
                 log.warn("mqtt.cfg", "set 未知参数", tag)
+            end
+        end
+    end
+
+    -- 抓包参数整组校验后一次生效，避免无效端口使抓包意外在两个串口开启。
+    if next(trace_values) then
+        if trace_invalid then
+            for key in pairs(trace_values) do fail_tags[#fail_tags + 1] = key end
+        else
+            for key, value in pairs(trace_values) do
+                if trace.get(key) ~= value then changed[key] = tostring(value) end
+            end
+            if not trace.configure(trace_values) then
+                last_error = "trace_timer_failed"
+                fail_tags[#fail_tags + 1] = "modbus_trace_enable"
+                changed.modbus_trace_enable = nil
             end
         end
     end
@@ -427,6 +454,14 @@ end
 -- MQTT 连接成功事件（basic.lua 连接成功后 publish）
 sys.subscribe("MQTT_CONNECTED", function()
     cfg.report_all()
+end)
+
+sys.subscribe("MODBUS_TRACE_EXPIRED", function()
+    if trace.get("modbus_trace_enable") == 0 and sender.trace_connection() then
+        local d = { modbus_trace_enable = { v = "0" } }
+        sender.publish(topics.UP_CFG, up.with_time("change", os.date("%Y-%m-%d %H:%M:%S"),
+            { [topics.SN] = d }), 1)
+    end
 end)
 
 return cfg

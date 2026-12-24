@@ -44,6 +44,29 @@ local ACK_POLL_MS = 1000
 -- {topic=string, payload=string, qos=number, retain=number, cb=function|nil, cb_para=any, retry=number, msgid=number}
 local send_queue = {}
 
+-- 诊断流与业务队列隔离。断开后使正在采集的批次失效。
+local trace_queue, trace_bytes, connection = {}, 0, nil
+
+function sender.trace_connection()
+    return connection
+end
+
+function sender.clear_trace()
+    trace_queue, trace_bytes = {}, 0
+end
+
+function sender.publish_trace(topic, payload)
+    if not connection or trace_bytes + #payload > 16384 or #trace_queue >= 16 then
+        return false
+    end
+    trace_bytes = trace_bytes + #payload
+    trace_queue[#trace_queue + 1] = {topic = topic, payload = payload}
+    if #trace_queue == 1 then
+        sys.sendMsg(sender.TASK_NAME, "MQTT_EVENT", "PUBLISH_REQ")
+    end
+    return true
+end
+
 -- 正在等待 PUBACK 的数据项（qos>0 时有效；qos0 不进这里）
 local send_item
 
@@ -85,6 +108,11 @@ local function publish_item(mqtt_client)
             end
         end
     end
+    -- 业务全部发完才处理抓包，失败直接丢弃。
+    for _, item in ipairs(trace_queue) do
+        mqtt_client:publish(item.topic, item.payload, 0, 0)
+    end
+    if #trace_queue > 0 then sender.clear_trace() end
 end
 
 -- sender task：队列有数据就发，一次一条
@@ -133,10 +161,11 @@ local function sender_task_func()
 
         elseif msg[2] == "CONNECT_OK" then
             mqtt_client = msg[3]
+            connection = {}
             send_item = publish_item(mqtt_client)
 
         elseif msg[2] == "PUBLISH_REQ" then
-            if mqtt_client and not send_item and #send_queue > 0 then
+            if mqtt_client and not send_item and (#send_queue > 0 or #trace_queue > 0) then
                 send_item = publish_item(mqtt_client)
             end
 
@@ -159,6 +188,8 @@ local function sender_task_func()
         elseif msg[2] == "DISCONNECTED" then
             -- 断线不清空队列：在途数据退回队首，重连后重发
             mqtt_client = nil
+            connection = nil
+            sender.clear_trace()
             if send_item then
                 table.insert(send_queue, 1, send_item)
                 send_item = nil

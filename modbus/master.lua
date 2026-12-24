@@ -17,6 +17,7 @@ EHV 同时还有本机 GPIO 采集（sampler），两条链路互不影响。
 local uart485   = require "hardware"
 local core      = require "core"
 local uart_lock = require "uart_lock"
+local trace = require "modbus_trace"
 local rt        = require "runtime_v2"
 
 -- ============================================================
@@ -58,11 +59,13 @@ local function poll_block(block)
         return false
     end
 
-    uart485.u1_send(adu)
-    local resp_adu = uart485.u1_wait_response(RESPONSE_TIMEOUT_MS)
+    local mark = trace.start("poll")
+    local sent = uart485.u1_send(adu)
+    local resp_adu, _, partial = uart485.u1_wait_response(RESPONSE_TIMEOUT_MS)
     uart_lock.unlock()
 
     if not resp_adu then
+        trace.master(mark, sent, adu, partial, nil, nil, true)
         log.warn("master", "无响应 dev=" .. tostring(dev_id) .. " fc=" .. block.fc,
                  "qty=" .. qty)
         rt.on_poll(block, nil, core.EXCEPTION_GATEWAY_TARGET_FAILED)
@@ -70,6 +73,7 @@ local function poll_block(block)
     end
 
     local resp, err = core.decode_response(resp_adu, block.fc)
+    trace.master(mark, sent, adu, resp_adu, resp, err)
     if not resp then
         log.warn("master", "decode_response 失败 dev=" .. tostring(dev_id),
                  "内部错误码=0x" .. string.format("%02X", err))
@@ -144,6 +148,7 @@ sys.taskInit(function()
         local ok_count = 0
         local fail_count = 0
 
+        trace.begin_round(round)
         for _, block in ipairs(blocks) do
             -- 有上行写穿透在等 u1 时，先让出总线
             local wait_tick = 0
@@ -160,6 +165,7 @@ sys.taskInit(function()
             sys.wait(FRAME_GAP_MS)
         end
 
+        trace.end_round()
         total_ok   = total_ok + ok_count
         total_fail = total_fail + fail_count
         local total = total_ok + total_fail
