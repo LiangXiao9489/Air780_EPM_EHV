@@ -167,6 +167,7 @@ function _M.load(raw, opts)
             from = rp.from,
             strategy = rp.strategy,
             args = rp.args,
+            mqtt_conv = rp.mqtt_conv,  -- 仅转换 MQTT 输出，不改变缓存及 U2 视图
             views = rp.views,
             up_dev_id = rp.up_dev_id,   -- 单点覆盖（仅一网关多设备时使用）
             _raw = rp,
@@ -276,6 +277,16 @@ function _M.load(raw, opts)
             end
             if not VALID_RW[dl.rw or ""] then
                 return nil, string.format("rule4: %s downlink.rw 非法: %s", ctx, tostring(dl.rw))
+            end
+            local conv = dl.read_conv
+            if conv ~= nil then
+                if dl.rw ~= "r" or dl.type ~= "i16" or type(conv) ~= "table"
+                    or type(conv.divisor) ~= "number" or not (conv.divisor >= 1)
+                    or ((conv.preserve_min ~= nil or conv.preserve_max ~= nil)
+                        and (type(conv.preserve_min) ~= "number" or type(conv.preserve_max) ~= "number"
+                            or conv.preserve_min > conv.preserve_max)) then
+                    return nil, ctx .. " read_conv 需要只读 i16、有效除数及可选的保留区间"
+                end
             end
             dl.order = dl.order or "ABCD"
             dl.kind = kind

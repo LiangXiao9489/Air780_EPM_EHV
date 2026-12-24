@@ -85,7 +85,7 @@ end
 
 -- 是否可走原值透传
 local function can_passthrough(p, view)
-    if not p.downlink then return false end
+    if not p.downlink or p.downlink.read_conv then return false end
     if view.type ~= p.downlink.type then return false end
     if (view.order or "ABCD") ~= (p.downlink.order or "ABCD") then return false end
     local conv = view.conv

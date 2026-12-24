@@ -89,6 +89,32 @@ function _M.init(model, opts)
 end
 
 -- ============================================================
+-- 半更新坏帧保护（仅 f32，仅非规格化数）
+--   现场实测（舍尔德超声波热表）：表刷新寄存器时先清零高字、再写入新值，
+--   读请求恰好落在两步之间时，读到的是「高字 0x0000 + 上一次的低字」，
+--   按 IEEE754 解码必然是非规格化数（|v| < 1.18e-38），上位机会显示成 e-41。
+--   处理：低字本身可信，用上一次有效帧的高字替换本次高字后重新解码；
+--         没有可用的上一次有效帧时，整帧丢弃（保留旧缓存并置错误码）。
+-- ============================================================
+local FLT_MIN = 1.17549435e-38
+local torn_total = 0
+
+local function is_torn_value(v)
+    -- 只拦「非规格化数」：表把高字清零后，任意非零低位字都会落在这个区间。
+    -- NaN / inf 属于合法浮点载荷，按原值透传原则不拦截。
+    if v ~= v then return false end
+    if v == math.huge or v == -math.huge then return false end
+    local abs_v = v < 0 and -v or v
+    return abs_v ~= 0 and abs_v < FLT_MIN
+end
+
+-- 高字在 words 中的下标（ABCD/BADC 在字 1，CDAB/DCBA 在字 2）
+local function hi_word_index(ord)
+    if ord == "CDAB" or ord == "DCBA" then return 2 end
+    return 1
+end
+
+-- ============================================================
 -- 采集侧写入：原始字 + 错误码
 --   words: 字数组（长度必须等于 downlink.count）
 --   errcode: 0 表示采集成功；非 0 表示总线失败/异常
@@ -107,6 +133,13 @@ function _M.write_down(pid, words, errcode)
         return false, "bad_words"
     end
 
+    -- 上一次的有效帧（重组半更新坏帧用，必须在覆盖 raw 之前取）
+    local prev_raw = nil
+    if p.downlink.type == "f32" and n >= 2 and slot.errcode == 0 and slot.value ~= nil then
+        prev_raw = {}
+        for i = 1, n do prev_raw[i] = slot.raw[i] end
+    end
+
     for i = 1, n do slot.raw[i] = words[i] & 0xFFFF end
     slot.ts = clock()
 
@@ -117,6 +150,39 @@ function _M.write_down(pid, words, errcode)
             slot.errcode = _M.ERR_NO_STRAT   -- 解码失败归为设备侧数据错误
             warn("write_down 解码失败", "point_id=" .. tostring(pid), tostring(derr))
             return false, derr
+        end
+
+        -- f32 半更新坏帧：高字被清零 → 用上一次的高字 + 本次低字重组
+        if prev_raw and is_torn_value(v) then
+            local hi = hi_word_index(p.downlink.order)
+            local cand = {}
+            for i = 1, n do cand[i] = slot.raw[i] end
+            cand[hi] = prev_raw[hi]
+            local v2 = codec.decode(p.downlink.type, cand, { order = p.downlink.order })
+            if v2 ~= nil and not is_torn_value(v2) then
+                for i = 1, n do slot.raw[i] = cand[i] end
+                v = v2
+                torn_total = torn_total + 1
+                warn("write_down 半更新坏帧已重组", "point_id=" .. tostring(pid),
+                     string.format("高字 0x0000 → 0x%04X", cand[hi]), "累计 " .. torn_total)
+            end
+        end
+
+        -- 仍无法修复：按采集失败处理，不把坏值透传给上位机
+        if is_torn_value(v) then
+            if prev_raw then
+                for i = 1, n do slot.raw[i] = prev_raw[i] end
+            end
+            slot.errcode = 0x0B
+            warn("write_down 坏帧丢弃", "point_id=" .. tostring(pid), "errcode=0x0B")
+            return false, "torn_f32"
+        end
+
+        -- 只读点在解码后统一换算，保留原始寄存器及设备定义的异常码。
+        local conv = p.downlink.read_conv
+        if conv and not (conv.preserve_min and v >= conv.preserve_min and v <= conv.preserve_max) then
+            local magnitude = math.floor(math.abs(v) / conv.divisor + 0.5)
+            v = v < 0 and -magnitude or magnitude
         end
         slot.value = v
         slot.errcode = 0

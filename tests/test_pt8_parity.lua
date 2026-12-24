@@ -2,7 +2,7 @@
 8 号点表（安科瑞电表）迁移对照测试
 运行：lua tests/test_pt8_parity.lua
 重点：
-  1) 下行 3 个采集点（0x0000 电能 + 0x008D/0x008E 变比）与上行唯一视图的配置一致；
+  1) 下行 4 个采集点（0x0000 电能 + 0x008D/0x008E 变比 + 0x016A 功率）与上行唯一视图的配置一致；
   2) 上行值 = 原始值 × 0.01 × PT × CT（手册算例 1234×0.01×10×20 = 2468.00 kWh）；
   3) 变比为 0 / 变比采集失败 → 0x0B，绝不按 1 静默兜底（Q15-B）。
 ]]
@@ -27,18 +27,21 @@ local function check(name, cond, detail)
     end
 end
 
--- 表 8 的 4 个点位：下行地址 / 类型 / 字数 / 上行偏移（nil = 无上行视图）
+-- 表 8 的 5 个点位：下行地址 / 类型 / 字数 / 上行偏移（nil = 无上行视图）
 local GOLDEN = {
     { "energy_forward_raw",    0x0000, "u32", 2, nil },
     { "pt_ratio",              0x008D, "u16", 1, nil },
     { "ct_ratio",              0x008E, "u16", 1, nil },
     { "energy_forward_active", nil,    "f32", 2, 0   },
+    { "power_active_total",    0x016A, "i32", 2, nil },
 }
 
 local raw = require "pt8_acrel"
+-- 现场改表地址时只需改点表：下行从站地址以 downlink.dev 为准，且必须与 meta.slave_dev 声明一致
+local DEV = raw.meta.slave_dev[1]
 local model, err = schema.load(raw, { strategies = registry })
 check("schema.load 通过", model ~= nil, err)
-check("点位总数 = 4", model and #model.points == 4, model and #model.points)
+check("点位总数 = 5", model and #model.points == 5, model and #model.points)
 check("上行视图数 = 1", model and #model.views == 1, model and #model.views)
 
 -- ---------- 点位顺序 / 下行地址 / 上行偏移 ----------
@@ -49,7 +52,7 @@ for i, g in ipairs(GOLDEN) do
     if p then
         local dl = p.downlink
         if dl then
-            if dl.dev ~= 1 or dl.fc ~= 3 or dl.addr ~= g[2] or dl.type ~= g[3]
+            if dl.dev ~= DEV or dl.fc ~= 3 or dl.addr ~= g[2] or dl.type ~= g[3]
                 or (dl.count or 1) ~= g[4] or dl.rw ~= "r" then
                 addr_ok = false
                 print("  下行不一致: " .. tostring(p.id))
@@ -67,7 +70,7 @@ for i, g in ipairs(GOLDEN) do
     end
 end
 check("点位顺序与设计一致", order_ok)
-check("4 点下行/上行配置全部一致", addr_ok)
+check("5 点下行/上行配置全部一致", addr_ok)
 
 -- ---------- meta ----------
 local meta = model.meta
@@ -112,10 +115,10 @@ local ok, e2 = rt.init(raw, { meter_index = 1, up_slave_addr = 1, clock = os.tim
 check("runtime 装配成功", ok == true, e2)
 
 local blocks = collector.blocks()
-check("轮询块数 = 2", #blocks == 2, #blocks)
+check("轮询块数 = 3", #blocks == 3, #blocks)
 local sum = 0
 for _, b in ipairs(blocks) do sum = sum + b.qty end
-check("轮询寄存器总数 = 4", sum == 4, sum)
+check("轮询寄存器总数 = 6", sum == 6, sum)
 check("块1 = 0x0000 qty2（电能 u32）",
       blocks[1] and blocks[1].start == 0x0000 and blocks[1].qty == 2,
       blocks[1] and string.format("start=0x%04X qty=%d", blocks[1].start, blocks[1].qty))
@@ -140,15 +143,34 @@ check("派生点语义值 = 246800", select(1, rt.get("energy_forward_active")) 
 check("原始采集点语义值 = 1234（未乘变比）", select(1, rt.get("energy_forward_raw")) == 1234,
       select(1, rt.get("energy_forward_raw")))
 
+local ds = require "data_src"
+local power = blocks[3]
+check("块3 = FC03 0x016A qty2", power and power.dev == DEV and power.fc == 3
+      and power.start == 0x016A and power.qty == 2)
+rt.on_poll(power, {0xFFFF, 0xFB2E}, 0)  -- -1234
+local all = ds.point_values()
+check("MQTT 原始电量 = 12.34 kWh", math.abs(all[1].values[1] - 12.34) < 1e-6
+      and ds.slot_of(1, "energy_forward_raw").data == all[1].values[1])
+check("MQTT 第五点 = -246.8 kW", all[5].tag == "power_active_total"
+      and math.abs(all[5].values[1] + 246.8) < 1e-6
+      and ds.slot_of(1, "power_active_total").data == all[5].values[1])
+check("MQTT 不改正向有功电能", all[4].values[1] == 246800)
+rt.on_poll(power, nil, 0x0B)
+check("功率失败不影响 U2 电能", ds.slot_of(1, "power_active_total").errcode == 0x0B
+      and rt.read(1, 3, 6400, 2) ~= nil)
+rt.on_poll(power, {1, 2}, 0)
+
 -- ---------- 无变比：PT = CT = 1 ----------
 rt.store.write_down("pt_ratio", { 1 }, 0)
 rt.store.write_down("ct_ratio", { 1 }, 0)
+check("功率高字在前，单位 kW", math.abs(ds.slot_of(1, "power_active_total").data - 65.538) < 1e-6)
 local w1 = rt.read(1, 3, 6400, 2)
 local v1 = w1 and codec.decode("f32", w1, { order = "ABCD" })
 check("PT=CT=1 → 12.34 kWh", v1 and math.abs(v1 - 12.34) < 0.0001, v1)
 
 -- ---------- 变比为 0：0x0B（不按 1 兜底）----------
 rt.store.write_down("ct_ratio", { 0 }, 0)
+check("CT=0 时功率无效", ds.point_values()[5].errcode == 0x0B and ds.slot_of(1, "power_active_total").data == nil)
 check("CT=0 → 0x0B", select(2, rt.read(1, 3, 6400, 2)) == 0x0B,
       select(2, rt.read(1, 3, 6400, 2)))
 
@@ -169,8 +191,8 @@ check("读 46400（6400 之前）→ 0x02", select(2, rt.read(1, 3, 6399, 1)) ==
 -- ---------- MQTT 点位清单（Q14：接受多报内部点）----------
 local ids = {}
 for _, pid in ipairs(rt.point_ids()) do ids[#ids + 1] = pid end
-check("MQTT tag = 4 个且顺序一致",
-      #ids == 4 and table.concat(ids, ",") == "energy_forward_raw,pt_ratio,ct_ratio,energy_forward_active",
+check("MQTT tag = 5 个且顺序一致",
+      #ids == 5 and table.concat(ids, ",") == "energy_forward_raw,pt_ratio,ct_ratio,energy_forward_active,power_active_total",
       table.concat(ids, ","))
 
 -- ---------- meter_index 偏移（电表2 → 46501）----------

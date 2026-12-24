@@ -65,12 +65,27 @@ function _M.dev_of(p)
     return rt.model and rt.model.meta.up_dev_id or 1
 end
 
+-- 主动上报和按 tag 查询共用同一换算。先换单位，再乘变比，避免整数乘法溢出。
+local scale_ptct = require "scale_ptct"
+local function mqtt_value(p)
+    local v, err, ts = rt.get(p.id)
+    local conv = p.mqtt_conv
+    if not conv or v == nil or (err or 0) ~= 0 then return v, err, ts end
+    v = v * conv.k
+    if conv.pt or conv.ct then
+        local scaled, code = scale_ptct.forward(v, conv, { get = rt.get })
+        if scaled == nil then return nil, code, ts end
+        v = scaled
+    end
+    return v, err, ts
+end
+
 local function v2_point_values()
     local out = {}
     for _, pid in ipairs(rt.point_ids()) do
         local p = rt.get_point(pid)
         if p then
-            local v, errcode, ts = rt.get(pid)
+            local v, errcode, ts = mqtt_value(p)
             local values = { v or 0 }
 
             -- 多寄存器采集点：附带原始低位字（与旧载荷一致）；派生点只有首值
@@ -109,7 +124,7 @@ function _M.slot_of(dev_id, tag)
     if not ready() then return nil end
     local p = tag_map()[dev_id] and tag_map()[dev_id][tag]
     if not p then return nil end
-    local v, errcode, ts = rt.get(p.id)
+    local v, errcode, ts = mqtt_value(p)
     return { data = v, ts = ts, errcode = errcode }
 end
 

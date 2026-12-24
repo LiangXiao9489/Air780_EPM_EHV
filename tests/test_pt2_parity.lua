@@ -25,11 +25,11 @@ end
 -- 旧表 2 的 20 个点位：tag, 下行地址, 类型, 字数, 功能码, 上行 reg_type, 上行 addr
 local GOLDEN = {
     { "unit_state",         768,  "u16",  1, 4, 4, 0 },
-    { "cool_set_temp",      6401, "i16",  1, 3, nil, nil },
-    { "heat_set_temp",      6402, "i16",  1, 3, nil, nil },
-    { "ambient_temp",       6195, "i16",  1, 4, nil, nil },
-    { "outlet_temp",        1203, "i16",  1, 4, nil, nil },
-    { "return_temp",        6197, "i16",  1, 4, nil, nil },
+    { "cool_set_temp",      6401, "i16",  1, 3, 3, 1 },
+    { "heat_set_temp",      6402, "i16",  1, 3, 3, 3 },
+    { "ambient_temp",       6195, "i16",  1, 4, 4, 2 },
+    { "outlet_temp",        1203, "i16",  1, 4, 4, 4 },
+    { "return_temp",        6197, "i16",  1, 4, 4, 6 },
     { "run_mode",           6400, "u16",  1, 3, 3, 4 },
     { "defrost_comp_count", 782,  "u16",  1, 4, 4, 7 },
     { "water_flow_switch",  81,   "bool", 1, 2, 2, 0 },
@@ -51,7 +51,7 @@ local model, err = schema.load(raw, { strategies = require("strategy_registry") 
 check("schema.load 通过", model ~= nil, err)
 check("点位总数 = 20", model and #model.points == 20, model and #model.points)
 check("下行点数 = 15", model and #model.downlinks == 15, model and #model.downlinks)
-check("上行视图数 = 15", model and #model.views == 15, model and #model.views)
+check("15 个数据视图 + 5 个占位字", model and #model.views == 20, model and #model.views)
 
 local order_ok, cfg_ok = true, true
 for i, g in ipairs(GOLDEN) do
@@ -102,7 +102,7 @@ check("只写命令点不参与轮询", has_fc5 == false)
 rt.store.write_down("unit_state", { 0x00A5 }, 0)
 rt.store.write_down("cool_set_temp", { 22 }, 0)
 rt.store.write_down("heat_set_temp", { 45 }, 0)
-rt.store.write_down("ambient_temp", { 235 }, 0)   -- 23.5℃（0.1 单位，网关不换算）
+rt.store.write_down("ambient_temp", { 235 }, 0)   -- 23.5℃（取整为 24℃）
 rt.store.write_down("outlet_temp", { 0xFFF6 }, 0) -- -10（i16）
 rt.store.write_down("return_temp", { 200 }, 0)
 rt.store.write_down("run_mode", { 3 }, 0)
@@ -114,19 +114,16 @@ rt.store.write_down("module_setting", { 0x0102 }, 0)
 
 check("i16 负温度采集", select(1, rt.get("outlet_temp")) == -10, select(1, rt.get("outlet_temp")))
 check("派生点继承源值(制冷 22)", select(1, rt.get("cool_set_temp_up")) == 22)
-check("派生点继承源值(环境 235)", select(1, rt.get("ambient_temp_up")) == 235)
+check("派生点继承源值(环境 24)", select(1, rt.get("ambient_temp_up")) == 24)
 
 -- ---------- 上行读取 ----------
 local w = rt.read(1, 4, 0, 1)
 check("读 AI 0 状态字", w and w[1] == 0x00A5, w and string.format("%04X", w[1]))
 
-w = rt.read(1, 3, 1600, 2)   -- ao 1600 = 制冷设定 f32 22.0
-check("读 AO 1600 制冷设定 f32", w and w[1] == 0x41B0 and w[2] == 0x0000,
-      w and string.format("%04X %04X", w[1], w[2]))
-
-w = rt.read(1, 3, 1602, 2)   -- 制热设定 f32 45.0
-check("读 AO 1602 制热设定 f32", w and w[1] == 0x4234 and w[2] == 0x0000,
-      w and string.format("%04X %04X", w[1], w[2]))
+w = rt.read(1, 3, 1600, 3)
+check("现场 FC03 连读制冷、占位、制热", w and w[1] == 22 and w[2] == 0 and w[3] == 45)
+w = rt.read(1, 3, 1602, 2)
+check("制热单字和占位", w and w[1] == 45 and w[2] == 0)
 
 w = rt.read(1, 3, 1604, 1)   -- 模式
 check("读 AO 1604 模式", w and w[1] == 3)
@@ -134,13 +131,28 @@ check("读 AO 1604 模式", w and w[1] == 3)
 w = rt.read(1, 3, 1605, 1)   -- 模块设置
 check("读 AO 1605 模块设置", w and w[1] == 0x0102, w and string.format("%04X", w[1]))
 
-w = rt.read(1, 4, 1, 2)      -- 环境温度 f32 235.0
-check("读 AI 1 环境温度 f32 235", w and w[1] == 0x436B and w[2] == 0x0000,
-      w and string.format("%04X %04X", w[1], w[2]))
-
-w = rt.read(1, 4, 3, 2)      -- 出水温度 f32 -10.0
-check("读 AI 3 出水温度 f32 -10", w and w[1] == 0xC120 and w[2] == 0x0000,
-      w and string.format("%04X %04X", w[1], w[2]))
+local ds = require "data_src"
+local function verify_temp(tag, addr, raw_word, expected)
+    rt.store.write_down(tag, { raw_word & 0xFFFF }, 0)
+    local words = rt.read(1, 4, addr, 2)
+    check(tag .. " U2 " .. raw_word, words and words[1] == (expected & 0xFFFF) and words[2] == 0)
+    check(tag .. " U1 原字保留", rt.get_raw(tag)[1] == (raw_word & 0xFFFF))
+    local reported = {}
+    for _, row in ipairs(ds.point_values()) do reported[row.tag] = row.values[1] end
+    for _, id in ipairs({tag, tag .. "_up"}) do
+        check(id .. " MQTT 上报及查询 " .. raw_word,
+              reported[id] == expected and ds.slot_of(1, id).data == expected)
+    end
+end
+verify_temp("ambient_temp", 1, 66, 7)
+verify_temp("return_temp", 5, 354, 35)
+verify_temp("return_temp", 5, 355, 36)
+verify_temp("ambient_temp", 1, -65, -7)
+verify_temp("ambient_temp", 1, -64, -6)
+verify_temp("ambient_temp", 1, 0, 0)
+for code = -32703, -32700 do verify_temp("return_temp", 5, code, code) end
+verify_temp("outlet_temp", 3, -10, -10)
+verify_temp("outlet_temp", 3, -32700, -32700)
 
 -- DI / DO 区基址均为 3200（靠功能码区分）
 w = rt.read(1, 2, 3200, 1)      -- 水流开关
@@ -156,32 +168,24 @@ check("读只写命令点 DO 3202 -> 0x02", select(2, rt.read(1, 1, 3202, 1)) ==
 w = rt.read(1, 4, 0, 9)
 check("AI 0~8 一次读 9 字", w ~= nil and #w == 9, w and #w)
 
--- ---------- 写穿透：可写派生点（f32 -> i16）----------
+-- ---------- 写穿透：可写派生点（i16）----------
 local captured = {}
 rt.set_writer(function(point, words)
     captured[#captured + 1] = { id = point.id, words = words }
     return true
 end)
 
-local okw, werr = rt.write(1, 3, 1600, { 0x41B0, 0x0000 })   -- 写 22.0
-check("写 AO 1600 (f32 22.0) 成功", okw == true, werr)
+local okw, werr = rt.write(1, 3, 1600, { 22 })
+check("写 AO 1600 (i16 22) 成功", okw == true, werr)
 check("穿透目标 = cool_set_temp", captured[1] and captured[1].id == "cool_set_temp",
       captured[1] and captured[1].id)
 check("穿值 = 22 (i16)", captured[1] and captured[1].words[1] == 22,
       captured[1] and captured[1].words[1])
 check("缓存已回填 22", select(1, rt.get("cool_set_temp")) == 22)
 
--- 22.6 -> 23（远离 0 四舍五入）
 captured = {}
-okw = rt.write(1, 3, 1602, { 0x4234, 0xCCCD })   -- 45.2 -> 45
-check("写 45.2 -> i16 45", okw == true and captured[1] and captured[1].words[1] == 45,
-      captured[1] and captured[1].words[1])
-
--- 越界：f32 40000.0 -> i16 溢出 0x03，writer 不调用
-captured = {}
-local rc, rerr = rt.write(1, 3, 1600, { 0x471C, 0x4000 })  -- 40000.0
-check("f32 40000 远超 i16 -> 0x03", rc == nil and rerr == 0x03, rerr)
-check("越界时 writer 未被调用", #captured == 0)
+okw = rt.write(1, 3, 1602, { 36 })
+check("制热写回", okw and captured[1].id == "heat_set_temp" and captured[1].words[1] == 36)
 
 -- 只读派生点写 -> 0x02
 check("写只读派生点 AI 1 -> 0x02", select(2, rt.write(1, 4, 1, { 0x41B0, 0 })) == 0x02)
@@ -211,36 +215,15 @@ okw = rt.write(1, 1, 3201, { 0xFF00 })
 check("线圈 0xFF00 归一为 1", okw == true and captured[1].words[1] == 1,
       captured[1] and captured[1].words[1])
 
--- ---------- 一条 0x10 跨多个视图（旧固件支持，必须保留）----------
+-- 旧浮点帧含只读占位，必须整帧拒绝，不能写入高字。
 captured = {}
-okw, werr = rt.write(1, 3, 1600, {
-    0x4140, 0x0000,   -- 制冷 12.0
-    0x4234, 0x0000,   -- 制热 45.0
-    0x0001,           -- 模式 1
-    0x0007,           -- 模块设置 7
-})
-check("0x10 跨 4 个视图整帧写入成功", okw == true, werr)
-check("跨视图写 = 4 次穿透", #captured == 4, #captured)
-check("段1 cool_set_temp=12", captured[1] and captured[1].id == "cool_set_temp" and captured[1].words[1] == 12,
-      captured[1] and captured[1].words[1])
-check("段2 heat_set_temp=45", captured[2] and captured[2].words[1] == 45)
-check("段3 run_mode=1", captured[3] and captured[3].words[1] == 1)
-check("段4 module_setting=7", captured[4] and captured[4].words[1] == 7)
-
--- 跨视图但其中一段非法（越界）-> 整帧不写
-captured = {}
-rc, rerr = rt.write(1, 3, 1600, {
-    0x471C, 0x4000,   -- 制冷 40000.0 越界
-    0x4234, 0x0000,   -- 制热 45.0
-    0x0001, 0x0007,   -- 模式 / 模块
-})
-check("跨视图任一段越界 -> 0x03", rc == nil and rerr == 0x03, rerr)
-check("越界时整帧零写入", #captured == 0, #captured)
-
--- 起点落在视图中间 -> 0x02
-captured = {}
-check("从视图中间开始写 -> 0x02", select(2, rt.write(1, 3, 1601, { 0, 0 })) == 0x02)
-check("中间起点不写", #captured == 0)
+for _, words in ipairs({{0x4140, 0}, {0x4140, 0, 0x4234, 0, 1, 7}}) do
+    local rc, code = rt.write(1, 3, 1600, words)
+    check("拒绝旧浮点写帧且无部分写入", not rc and code == 2 and #captured == 0)
+end
+check("占位字不可写", select(2, rt.write(1, 3, 1601, {0})) == 2 and #captured == 0)
+okw = rt.write(1, 3, 1604, {1, 7})
+check("模式和模块仍可连写", okw and #captured == 2 and captured[1].words[1] == 1 and captured[2].words[1] == 7)
 
 -- 跨视图但包含只读视图 -> 0x02
 captured = {}
@@ -248,7 +231,6 @@ check("跨只读视图写入 -> 0x02", select(2, rt.write(1, 4, 0, { 0 })) == 0x
 
 -- ---------- 部分写 / 未映射 ----------
 captured = {}
-check("写 2 寄存器视图只给 1 个 -> 0x02", select(2, rt.write(1, 3, 1600, { 0 })) == 0x02)
 check("未映射 AI 9 -> 0x02", select(2, rt.read(1, 4, 9, 1)) == 0x02)
 check("未映射 DO 3203 -> 0x02", select(2, rt.read(1, 1, 3203, 1)) == 0x02)
 

@@ -13,16 +13,14 @@
 上行（u2，对上位机）四段区，PDU = 区基址 + (meter_index-1)*100 + 视图中 addr：
   do(FC01) 基址 3200：0 启动 / 1 停机 / 2 复位（只写）
   di(FC02) 基址 3200：0 水流开关 / 1 通讯故障
-  ai(FC04) 基址 0   ：0 状态字 / 1 环境温 f32 / 3 出水温 f32 / 5 回水温 f32 / 7 除霜压机数 / 8 运行时间
-  ao(FC03) 基址 1600：0 制冷设定 f32(可写) / 2 制热设定 f32(可写) / 4 模式 / 5 模块设置
+  ai(FC04) 基址 0   ：0 状态字 / 1 环境温 i16 / 3 出水温 i16 / 5 回水温 i16 / 7 除霜压机数 / 8 运行时间
+  ao(FC03) 基址 1600：0 制冷设定 i16 / 2 制热设定 i16 / 4 模式 / 5 模块设置
 
-5 个"下行 1 个 i16 → 上行 2 个 Real"点位（temperature 系列）：
-  from = 源点，identity（可逆），视图 type=f32，网关不做倍率换算，
-  上行写回时四舍五入成 int16 写下行（越界回 0x03），与旧表行为一致。
+温度改为单字后保留原起始地址，原第二字只读补零，兼容现场连续读。
 ]]
 return {
     meta = {
-        protocol_version = "EPM_heat_pump_2.0.0",
+        protocol_version = "EPM_heat_pump_3.0.0",
         slave_dev        = { 1 },
         up_dev_id        = 1,                 -- MQTT 报文 d 的 key（与下行从机地址解耦）
         up_base          = { ["do"] = 3200, ["di"] = 3200, ["ai"] = 0, ["ao"] = 1600 },
@@ -37,19 +35,26 @@ return {
           downlink = { dev = 1, fc = 4, addr = 768, type = "u16", rw = "r" },
           views = { { reg_type = 4, addr = 0, type = "u16", dir = "r" } } },   -- 上行 PDU 0
 
-        -- ===== 温度设定（下行 i16 整数℃，上行 Real 原值透传）=====
+        -- ===== 温度设定（上下行均为 i16 整数℃）=====
         { id = "cool_set_temp",
-          downlink = { dev = 1, fc = 3, addr = 6401, type = "i16", rw = "rw" } }, -- 制冷控制温度（仅采集）
+          downlink = { dev = 1, fc = 3, addr = 6401, type = "i16", rw = "rw" },
+          views = { { reg_type = 3, addr = 1, type = "u16", dir = "r", conv = { k = 0 } } } },
         { id = "heat_set_temp",
-          downlink = { dev = 1, fc = 3, addr = 6402, type = "i16", rw = "rw" } }, -- 制热控制温度（仅采集）
+          downlink = { dev = 1, fc = 3, addr = 6402, type = "i16", rw = "rw" },
+          views = { { reg_type = 3, addr = 3, type = "u16", dir = "r", conv = { k = 0 } } } },
 
-        -- ===== 温度反馈（下行 i16，0.1℃；上行 Real 原值透传）=====
+        -- ===== 温度反馈（环境、回水按整数℃四舍五入，保留探头异常码；出水原值透传）=====
         { id = "ambient_temp",
-          downlink = { dev = 1, fc = 4, addr = 6195, type = "i16", rw = "r" } }, -- 环境温度（仅采集）
+          downlink = { dev = 1, fc = 4, addr = 6195, type = "i16", rw = "r",
+                       read_conv = { divisor = 10, preserve_min = -32703, preserve_max = -32700 } },
+          views = { { reg_type = 4, addr = 2, type = "u16", dir = "r", conv = { k = 0 } } } },
         { id = "outlet_temp",
-          downlink = { dev = 1, fc = 4, addr = 1203, type = "i16", rw = "r" } }, -- 出水温度（仅采集）
+          downlink = { dev = 1, fc = 4, addr = 1203, type = "i16", rw = "r" },
+          views = { { reg_type = 4, addr = 4, type = "u16", dir = "r", conv = { k = 0 } } } },
         { id = "return_temp",
-          downlink = { dev = 1, fc = 4, addr = 6197, type = "i16", rw = "r" } }, -- 回水温度（仅采集）
+          downlink = { dev = 1, fc = 4, addr = 6197, type = "i16", rw = "r",
+                       read_conv = { divisor = 10, preserve_min = -32703, preserve_max = -32700 } },
+          views = { { reg_type = 4, addr = 6, type = "u16", dir = "r", conv = { k = 0 } } } },
 
         -- ===== 其它单寄存器点 =====
         { id = "run_mode",
@@ -88,16 +93,16 @@ return {
           downlink = { dev = 1, fc = 3, addr = 6433, type = "u16", rw = "rw" },
           views = { { reg_type = 3, addr = 5, type = "u16", dir = "rw" } } },   -- 上行 PDU 1605
 
-        -- ===== 上行 Real 视图（下行 i16 → 上行 f32，可逆）=====
+        -- ===== 上行温度视图（源点上的只读零值为连续读占位）=====
         { id = "cool_set_temp_up", from = "cool_set_temp",
-          views = { { reg_type = 3, addr = 0, type = "f32", dir = "rw" } } },   -- 制冷设定，上行 PDU 1600（2 寄存器）
+          views = { { reg_type = 3, addr = 0, type = "i16", dir = "rw" } } },
         { id = "heat_set_temp_up", from = "heat_set_temp",
-          views = { { reg_type = 3, addr = 2, type = "f32", dir = "rw" } } },   -- 制热设定，上行 PDU 1602（2 寄存器）
+          views = { { reg_type = 3, addr = 2, type = "i16", dir = "rw" } } },
         { id = "ambient_temp_up", from = "ambient_temp",
-          views = { { reg_type = 4, addr = 1, type = "f32", dir = "r" } } },    -- 环境温度，上行 PDU 1（2 寄存器）
+          views = { { reg_type = 4, addr = 1, type = "i16", dir = "r" } } },
         { id = "outlet_temp_up", from = "outlet_temp",
-          views = { { reg_type = 4, addr = 3, type = "f32", dir = "r" } } },    -- 出水温度，上行 PDU 3（2 寄存器）
+          views = { { reg_type = 4, addr = 3, type = "i16", dir = "r" } } },
         { id = "return_temp_up", from = "return_temp",
-          views = { { reg_type = 4, addr = 5, type = "f32", dir = "r" } } },    -- 回水温度，上行 PDU 5（2 寄存器）
+          views = { { reg_type = 4, addr = 5, type = "i16", dir = "r" } } },
     },
 }
