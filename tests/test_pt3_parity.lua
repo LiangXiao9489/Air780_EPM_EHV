@@ -7,7 +7,10 @@
 2026.12.15 点表按上位机协议精简为 4 个上行参数（正向/反向有功电能、正向/反向有功功率），
 派生源 p 保留，其余无上行视图的仅采集点（相电压/电流、分相功率、无功、视在、功率因数、
 线电压、频率、正反向无功电能、PT/CT 倍率）已全部删除。
-因此金标准只保留下列 5 项，这 5 项必须与旧表逐项一致。
+2026.12.24 现场实测功率原始值比真实值大 10 倍：采集点改名为 p_raw，新增派生点
+p = p_raw × 0.1（策略 scale），p_forward / p_reverse 由 p 派生、视图不再带倍率，
+使 MQTT 与 u2 的功率都是同一工程值。
+因此金标准只保留下列 6 项，下行地址/类型必须与旧表逐项一致。
 ]]
 if package and package.path then
     local arg0 = (arg and arg[0]) or ""
@@ -46,9 +49,10 @@ end
 -- 金标准：{ tag, s_addr, data_type, reg_count, n_addr(或 nil) }
 -- ============================================================
 local GOLDEN = {
-    { "p",                      0x07, "i16", 1, nil },
+    { "p_raw",                  0x07, "i16", 1, nil },
     { "energy_forward_active",  0x1D, "u32", 2, 0   },
     { "energy_reverse_active",  0x1F, "u32", 2, 2   },
+    { "p",                      nil,  nil,   nil,  nil },
     { "p_forward",              nil,  nil,   nil, 4 },
     { "p_reverse",              nil,  nil,   nil, 6 },
 }
@@ -62,7 +66,7 @@ if not model then
     print("FATAL: 点表校验失败，后续用例跳过")
 else
 
-    check("点位总数 = 5", #model.points == 5, "got " .. tostring(#model.points))
+    check("点位总数 = 6", #model.points == 6, "got " .. tostring(#model.points))
     check("有下行绑定的点 = 3", #model.downlinks == 3, "got " .. tostring(#model.downlinks))
     check("上行视图数 = 4", #model.views == 4, "got " .. tostring(#model.views))
 
@@ -153,7 +157,7 @@ else
         check("电能倍率 k=0.8", eE and eE.view.conv.k == 0.8,
             eE and tostring(eE.view.conv.k) or "nil")
         local eP = idx.lookup(1, 3, 6404)
-        check("功率倍率 k=0.08", eP and eP.view.conv.k == 0.08,
+        check("功率视图无倍率 k=1（换算已在 p 的策略里）", eP and eP.view.conv.k == 1,
             eP and tostring(eP.view.conv.k) or "nil")
 
         -- meter_index=2 整体 +100
@@ -168,8 +172,9 @@ else
     -- ============================================================
     local impls = registry.build_impls()
     check("pos_neg 实现已加载", impls.pos_neg ~= nil)
+    check("scale 实现已加载", impls.scale ~= nil)
 
-    if idx and impls.pos_neg then
+    if idx and impls.pos_neg and impls.scale then
         local ok = point_store.init(model, { strategies = impls, clock = os.time })
         check("point_store 初始化", ok == true)
         uplink_read.init(idx, point_store)
@@ -181,34 +186,35 @@ else
         check("电能 65536 × 0.8 = 52428.8", v ~= nil and math.abs(v - 52428.8) < 0.01,
             "got " .. tostring(v))
 
-        -- 功率：p = 1234 W → 正向 98.72 kW，反向 0
-        point_store.write_down("p", { 1234 }, 0)
+        -- 功率：p_raw = 1234 → 工程值 123.4；正向 123.4，反向 0
+        point_store.write_down("p_raw", { 1234 }, 0)
         local wf = uplink_read.read(1, 3, 6404, 2)
         local vf = wf and codec.decode("f32", wf, { order = "ABCD" })
-        check("正向功率 1234 × 0.08 = 98.72", vf ~= nil and math.abs(vf - 98.72) < 0.001,
+        check("正向功率 1234 × 0.1 = 123.4", vf ~= nil and math.abs(vf - 123.4) < 0.001,
             "got " .. tostring(vf))
         local wr = uplink_read.read(1, 3, 6406, 2)
         local vr = wr and codec.decode("f32", wr, { order = "ABCD" })
         check("反向功率(正向时) = 0", vr ~= nil and vr == 0, "got " .. tostring(vr))
 
-        -- 倒送：p = -1234 → 反向 98.72，正向 0
-        point_store.write_down("p", { 0xFB2E }, 0)   -- -1234
+        -- 倒送：p_raw = -1234 → 反向 123.4，正向 0
+        point_store.write_down("p_raw", { 0xFB2E }, 0)   -- -1234
         local vf2 = codec.decode("f32", uplink_read.read(1, 3, 6404, 2), { order = "ABCD" })
         local vr2 = codec.decode("f32", uplink_read.read(1, 3, 6406, 2), { order = "ABCD" })
         check("倒送时正向 = 0", vf2 == 0, "got " .. tostring(vf2))
-        check("倒送时反向 = 98.72", vr2 ~= nil and math.abs(vr2 - 98.72) < 0.001,
+        check("倒送时反向 = 123.4", vr2 ~= nil and math.abs(vr2 - 123.4) < 0.001,
             "got " .. tostring(vr2))
 
-        -- 饱和：p = -32768（补码 0x8000）→ 反向 32767 × 0.08 = 2621.36
-        point_store.write_down("p", { 0x8000 }, 0)
+        -- i16 下限：p_raw = -32768（补码 0x8000）→ 3276.8（工程值未达饱和上限）
+        point_store.write_down("p_raw", { 0x8000 }, 0)
         local vr3 = codec.decode("f32", uplink_read.read(1, 3, 6406, 2), { order = "ABCD" })
-        check("p=-32768 饱和到 32767 → 2621.36",
-            vr3 ~= nil and math.abs(vr3 - 2621.36) < 0.01, "got " .. tostring(vr3))
+        check("p_raw=-32768 → 反向 3276.8",
+            vr3 ~= nil and math.abs(vr3 - 3276.8) < 0.01, "got " .. tostring(vr3))
 
-        -- MQTT 侧语义值：i16 符号正确（-1234）
-        point_store.write_down("p", { 0xFB2E }, 0)
+        -- MQTT 侧语义值：p 已按 ×0.1 换算（-1234 → -123.4）
+        point_store.write_down("p_raw", { 0xFB2E }, 0)
         local pv = point_store.get("p")
-        check("MQTT 读 p = -1234（i16 符号）", pv == -1234, "got " .. tostring(pv))
+        check("MQTT 读 p = -123.4（i16 符号 + ×0.1）",
+            pv ~= nil and math.abs(pv + 123.4) < 0.001, "got " .. tostring(pv))
     end
 end
 

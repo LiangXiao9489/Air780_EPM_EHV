@@ -36,11 +36,11 @@ check("nil 不是新格式", rt.is_new(nil) == false)
 local ok, err = rt.init(PT3, { meter_index = 1, up_slave_addr = 1, clock = os.time })
 check("runtime_v2 装配成功", ok == true, err)
 check("ready 标记", rt.ready == true)
-check("点位 5", #rt.model.points == 5)
+check("点位 6", #rt.model.points == 6)
 check("轮询块 2", #rt.poll_blocks() == 2, "got " .. #rt.poll_blocks())
 
 -- 3. 采集 -> 缓存 -> 上位机读
--- 块按起始地址取：0x07（p，1 寄存器）、0x1D（正/反向电能连续，4 寄存器）
+-- 块按起始地址取：0x07（p_raw，1 寄存器）、0x1D（正/反向电能连续，4 寄存器）
 local blk_p, blk_e
 for _, b in ipairs(rt.poll_blocks()) do
     if b.start == 0x07 then blk_p = b
@@ -48,16 +48,17 @@ for _, b in ipairs(rt.poll_blocks()) do
 end
 check("块 0x07 与 0x1D 均存在", blk_p ~= nil and blk_e ~= nil)
 
-rt.on_poll(blk_p, { 0xFB2E }, 0)                      -- p = -1234（倒送）
+rt.on_poll(blk_p, { 0xFB2E }, 0)                      -- p_raw = -1234（倒送）
 rt.on_poll(blk_e, { 0x0001, 0x0000, 0x0000, 0x0000 }, 0)  -- 正向电能 65536
 
-check("MQTT 读 p = -1234", rt.get("p") == -1234, "got " .. tostring(rt.get("p")))
+check("MQTT 读 p = -123.4（×0.1）",
+      math.abs((rt.get("p") or 0) + 123.4) < 0.001, "got " .. tostring(rt.get("p")))
 local wf = rt.read(1, 3, 6404, 2)
 local vf = wf and codec.decode("f32", wf, { order = "ABCD" })
 check("上位机读正向功率 0（倒送）", vf == 0, "got " .. tostring(vf))
 local wr = rt.read(1, 3, 6406, 2)
 local vr = wr and codec.decode("f32", wr, { order = "ABCD" })
-check("上位机读反向功率 98.72", vr ~= nil and math.abs(vr - 98.72) < 0.001, "got " .. tostring(vr))
+check("上位机读反向功率 123.4", vr ~= nil and math.abs(vr - 123.4) < 0.001, "got " .. tostring(vr))
 local we = rt.read(1, 3, 6400, 2)
 local ve = we and codec.decode("f32", we, { order = "ABCD" })
 check("上位机读电能 52428.8", ve ~= nil and math.abs(ve - 52428.8) < 0.01, "got " .. tostring(ve))

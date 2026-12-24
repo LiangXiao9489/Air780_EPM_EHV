@@ -29,19 +29,19 @@ assert(ok, err)
 
 rt.store.write_down("energy_forward_active", { 0x0001, 0xE240 }, 0)  -- 123456
 rt.store.write_down("energy_reverse_active", { 0x0000, 0xFF98 }, 0)  -- 65432
-rt.store.write_down("p", { 0x04D2 }, 0)                             -- 1234
+rt.store.write_down("p_raw", { 0x04D2 }, 0)                         -- 1234 → 工程值 123.4
 
 check("ds.ready()", ds.ready() == true)
 
 -- ---------- point_values 载荷 ----------
--- 表 3 已精简为 5 个点位：p / 正向反向电能 / 正向反向功率派生
+-- 表 3 共 6 个点位：p_raw / 正向反向电能 / p（×0.1）/ 正向反向功率派生
 local pv = ds.point_values()
 local by = {}
 for _, p in ipairs(pv) do by[p.tag] = p end
 
-check("点位数量 = 5", #pv == 5, #pv)
-check("5 个 tag 全部上报", by.p and by.energy_forward_active and by.energy_reverse_active
-      and by.p_forward and by.p_reverse)
+check("点位数量 = 6", #pv == 6, #pv)
+check("6 个 tag 全部上报", by.p_raw and by.p and by.energy_forward_active
+      and by.energy_reverse_active and by.p_forward and by.p_reverse)
 
 -- 多寄存器点：values[1] 语义值 + values[2] 原始低字（与旧 store 载荷一致）
 check("电能 values[1] = 123456", by.energy_forward_active and by.energy_forward_active.values[1] == 123456,
@@ -51,22 +51,27 @@ check("电能 values[2] = 原始低字 0xE240", by.energy_forward_active and by.
 check("电能 dev_id = 1", by.energy_forward_active and by.energy_forward_active.dev_id == 1)
 
 -- 派生点：只有首值，ts 取源点
-check("p_forward = 1234", by.p_forward and by.p_forward.values[1] == 1234,
+check("p_raw = 1234（原始值）", by.p_raw and by.p_raw.values[1] == 1234,
+      by.p_raw and by.p_raw.values[1])
+check("p = 123.4（×0.1 工程值）", by.p and math.abs(by.p.values[1] - 123.4) < 0.001,
+      by.p and by.p.values[1])
+check("p_forward = 123.4", by.p_forward and math.abs(by.p_forward.values[1] - 123.4) < 0.001,
       by.p_forward and by.p_forward.values[1])
 check("p_forward 单值载荷", by.p_forward and #by.p_forward.values == 1,
       by.p_forward and #by.p_forward.values)
-check("p_forward ts 继承源点", by.p_forward and by.p.ts == by.p_forward.ts,
-      tostring(by.p and by.p.ts) .. " vs " .. tostring(by.p_forward and by.p_forward.ts))
+check("p_forward ts 继承源点", by.p_forward and by.p_raw.ts == by.p_forward.ts,
+      tostring(by.p_raw and by.p_raw.ts) .. " vs " .. tostring(by.p_forward and by.p_forward.ts))
 check("p_reverse = 0", by.p_reverse and by.p_reverse.values[1] == 0,
       by.p_reverse and by.p_reverse.values[1])
 
 -- ---------- slot_of / has_tag ----------
 local slot = ds.slot_of(1, "p")
-check("slot_of 值", slot and slot.data == 1234, slot and slot.data)
+check("slot_of 值", slot and math.abs(slot.data - 123.4) < 0.001, slot and slot.data)
 check("slot_of 质量位正常", slot and slot.errcode == 0, slot and slot.errcode)
 check("slot_of 时间戳 > 0", slot and (slot.ts or 0) > 0, slot and slot.ts)
 
 check("has_tag 存在", ds.has_tag(1, "p") == true)
+check("has_tag p_raw 存在", ds.has_tag(1, "p_raw") == true)
 check("has_tag 不存在", ds.has_tag(1, "no_such_tag") == false)
 check("has_tag dev 不存在", ds.has_tag(9, "p") == false)
 
