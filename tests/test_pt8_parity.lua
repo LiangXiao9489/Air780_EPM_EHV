@@ -157,7 +157,7 @@ check("MQTT 原始电量 = 12.34 kWh", math.abs(all[1].values[1] - 12.34) < 1e-6
 check("MQTT 第五点 = -1.234 kW", all[5].tag == "power_active_total"
       and math.abs(all[5].values[1] + 1.234) < 1e-6
       and ds.slot_of(1, "power_active_total").data == all[5].values[1])
-check("MQTT 不改正向有功电能", all[4].values[1] == 246800)
+check("MQTT 正向有功电能含变比，单位 kWh", all[4].values[1] == 2468 and ds.slot_of(1, "energy_forward_active").data == 2468)
 rt.on_poll(power, nil, 0x0B)
 check("功率失败不影响 U2 电能", ds.slot_of(1, "power_active_total").errcode == 0x0B
       and rt.read(1, 3, 6400, 2) ~= nil)
@@ -220,7 +220,7 @@ check("pt_index.load(99) 返回 nil（未注册编号）", pt_index.load(99) == 
 local samples = {{0,0x16EA},{0x090A},{0x086C},{1},{1},{0,0x10CF},{0,0x1022},{0,0x1059},{0,0x314B},{0x138B}}
 for i, b in ipairs(rt.poll_blocks()) do rt.on_poll(b, samples[i], 0) end
 local values = ds.point_values()
-for i, expected in ipairs({58.66,1,1,5866,12.619,231.4,21.56,4.303,4.130,4.185,50.03}) do
+for i, expected in ipairs({58.66,1,1,58.66,12.619,231.4,21.56,4.303,4.130,4.185,50.03}) do
     local tag = GOLDEN[i][1]
     local slot = ds.slot_of(1, tag)
     check("现场回放 " .. tag, values[i].tag == tag and slot.errcode == 0
@@ -228,6 +228,13 @@ for i, expected in ipairs({58.66,1,1,5866,12.619,231.4,21.56,4.303,4.130,4.185,5
 end
 local energy = rt.read(1, 3, 6500, 2)
 check("现场回放 U2 电量 58.66 kWh", math.abs(codec.decode("f32", energy, {order="ABCD"})-58.66)<0.001)
+
+rt.on_poll(rt.poll_blocks()[1], {0, 6417}, 0)
+local active = ds.slot_of(1, "energy_forward_active")
+local u2 = codec.decode("f32", rt.read(1, 3, 6500, 2), {order="ABCD"})
+check("6417 → MQTT 查询、上报和 U2 均为 64.17 kWh",
+      math.abs(active.data - 64.17) < 1e-6 and active.data == ds.point_values()[4].values[1]
+      and math.abs(u2 - 64.17) < 1e-5 and rt.get("energy_forward_active") == 6417)
 
 print(string.format("\n===== %s: %d/%d =====", fail == 0 and "ALL PASS" or "HAS FAIL", pass, pass + fail))
 if fail > 0 then os.exit(1) end

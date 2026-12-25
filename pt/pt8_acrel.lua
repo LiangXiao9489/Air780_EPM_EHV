@@ -4,7 +4,7 @@
 return {
     meta = {
         protocol_name    = "安科瑞 DTSD1352/KC",
-        protocol_version = "EPM_acrel_2.0.0",
+        protocol_version = "EPM_acrel_2.1.0",
         slave_dev        = { 59 },
         separate_reads   = true,  -- 保持现场验证的十条 FC03 请求，不合并连续地址
         up_dev_id        = 1,                 -- MQTT 报文 d 的 key（与下行从机地址解耦）
@@ -19,7 +19,7 @@ return {
 
     points = {
         -- ===== 内部采集：总有功电能 0x0000（u32，高字在前，0.01kWh）=====
-        { id = "energy_forward_raw", mqtt_conv = { k = 0.01 },
+        { id = "energy_forward_raw", mqtt_unit = "kWh", mqtt_conv = { k = 0.01 },
           downlink = { dev = 59, fc = 3, addr = 0x0000, type = "u32", order = "ABCD", rw = "r" } },
 
         -- ===== 内部采集：变比 0x0037 / 0x0038（u16，分别读取）=====
@@ -29,25 +29,25 @@ return {
           downlink = { dev = 59, fc = 3, addr = 0x0038, type = "u16", rw = "r" } },
 
         -- ===== 唯一上行点：正向有功电能 → 保持寄存器 6400（规约 46401）=====
-        { id = "energy_forward_active",
+        { id = "energy_forward_active", mqtt_unit = "kWh", mqtt_conv = { k = 0.01 },
           from = "energy_forward_raw", strategy = "scale_ptct",
           args = { pt = "pt_ratio", ct = "ct_ratio" },
           views = { { reg_type = 3, addr = 0, type = "f32", dir = "r", conv = { k = 0.01 } } } },
 
         -- 以下仅 MQTT，按现场验证的单位换算，功率保留符号。
-        { id = "power_active_total", label = "总有功功率", mqtt_conv = { k = 0.001 },
+        { id = "power_active_total", mqtt_unit = "kW", label = "总有功功率", mqtt_conv = { k = 0.001 },
           downlink = { dev = 59, fc = 3, addr = 0x006B, type = "i32", order = "ABCD", rw = "r" } },
-        { id = "voltage_a", label = "A 相电压", mqtt_conv = { k = 0.1 },
+        { id = "voltage_a", mqtt_unit = "V", label = "A 相电压", mqtt_conv = { k = 0.1 },
           downlink = { dev = 59, fc = 3, addr = 0x002E, type = "u16", rw = "r" } },
-        { id = "current_a", label = "A 相电流", mqtt_conv = { k = 0.01 },
+        { id = "current_a", mqtt_unit = "A", label = "A 相电流", mqtt_conv = { k = 0.01 },
           downlink = { dev = 59, fc = 3, addr = 0x0031, type = "u16", rw = "r" } },
-        { id = "power_active_a", label = "A 相有功功率", mqtt_conv = { k = 0.001 },
+        { id = "power_active_a", mqtt_unit = "kW", label = "A 相有功功率", mqtt_conv = { k = 0.001 },
           downlink = { dev = 59, fc = 3, addr = 0x0065, type = "i32", order = "ABCD", rw = "r" } },
-        { id = "power_active_b", label = "B 相有功功率", mqtt_conv = { k = 0.001 },
+        { id = "power_active_b", mqtt_unit = "kW", label = "B 相有功功率", mqtt_conv = { k = 0.001 },
           downlink = { dev = 59, fc = 3, addr = 0x0067, type = "i32", order = "ABCD", rw = "r" } },
-        { id = "power_active_c", label = "C 相有功功率", mqtt_conv = { k = 0.001 },
+        { id = "power_active_c", mqtt_unit = "kW", label = "C 相有功功率", mqtt_conv = { k = 0.001 },
           downlink = { dev = 59, fc = 3, addr = 0x0069, type = "i32", order = "ABCD", rw = "r" } },
-        { id = "frequency", label = "电网频率", mqtt_conv = { k = 0.01 },
+        { id = "frequency", mqtt_unit = "Hz", label = "电网频率", mqtt_conv = { k = 0.01 },
           downlink = { dev = 59, fc = 3, addr = 0x0081, type = "i16", rw = "r" } },
     },
 }
