@@ -2,7 +2,7 @@
 8 号点表（安科瑞电表）迁移对照测试
 运行：lua tests/test_pt8_parity.lua
 重点：
-  1) 下行 4 个采集点（0x0000 电能 + 0x008D/0x008E 变比 + 0x016A 功率）与上行唯一视图的配置一致；
+  1) 下行 10 个采集点（0x0000 电能 + 0x0037/0x0038 变比 + 0x006B 功率）与上行唯一视图的配置一致；
   2) 上行值 = 原始值 × 0.01 × PT × CT（手册算例 1234×0.01×10×20 = 2468.00 kWh）；
   3) 变比为 0 / 变比采集失败 → 0x0B，绝不按 1 静默兜底（Q15-B）。
 ]]
@@ -27,13 +27,19 @@ local function check(name, cond, detail)
     end
 end
 
--- 表 8 的 5 个点位：下行地址 / 类型 / 字数 / 上行偏移（nil = 无上行视图）
+-- 表 8 的 11 个点位：下行地址 / 类型 / 字数 / 上行偏移（nil = 无上行视图）
 local GOLDEN = {
     { "energy_forward_raw",    0x0000, "u32", 2, nil },
-    { "pt_ratio",              0x008D, "u16", 1, nil },
-    { "ct_ratio",              0x008E, "u16", 1, nil },
+    { "pt_ratio",              0x0037, "u16", 1, nil },
+    { "ct_ratio",              0x0038, "u16", 1, nil },
     { "energy_forward_active", nil,    "f32", 2, 0   },
-    { "power_active_total",    0x016A, "i32", 2, nil },
+    { "power_active_total",    0x006B, "i32", 2, nil },
+    { "voltage_a",             0x002E, "u16", 1, nil },
+    { "current_a",             0x0031, "u16", 1, nil },
+    { "power_active_a",        0x0065, "i32", 2, nil },
+    { "power_active_b",        0x0067, "i32", 2, nil },
+    { "power_active_c",        0x0069, "i32", 2, nil },
+    { "frequency",             0x0081, "i16", 1, nil },
 }
 
 local raw = require "pt8_acrel"
@@ -41,7 +47,7 @@ local raw = require "pt8_acrel"
 local DEV = raw.meta.slave_dev[1]
 local model, err = schema.load(raw, { strategies = registry })
 check("schema.load 通过", model ~= nil, err)
-check("点位总数 = 5", model and #model.points == 5, model and #model.points)
+check("点位总数 = 11", model and #model.points == 11, model and #model.points)
 check("上行视图数 = 1", model and #model.views == 1, model and #model.views)
 
 -- ---------- 点位顺序 / 下行地址 / 上行偏移 ----------
@@ -70,7 +76,7 @@ for i, g in ipairs(GOLDEN) do
     end
 end
 check("点位顺序与设计一致", order_ok)
-check("5 点下行/上行配置全部一致", addr_ok)
+check("11 点下行/上行配置全部一致", addr_ok)
 
 -- ---------- meta ----------
 local meta = model.meta
@@ -115,16 +121,13 @@ local ok, e2 = rt.init(raw, { meter_index = 1, up_slave_addr = 1, clock = os.tim
 check("runtime 装配成功", ok == true, e2)
 
 local blocks = collector.blocks()
-check("轮询块数 = 3", #blocks == 3, #blocks)
-local sum = 0
-for _, b in ipairs(blocks) do sum = sum + b.qty end
-check("轮询寄存器总数 = 6", sum == 6, sum)
-check("块1 = 0x0000 qty2（电能 u32）",
-      blocks[1] and blocks[1].start == 0x0000 and blocks[1].qty == 2,
-      blocks[1] and string.format("start=0x%04X qty=%d", blocks[1].start, blocks[1].qty))
-check("块2 = 0x008D qty2（PT/CT 地址连续自动合并）",
-      blocks[2] and blocks[2].start == 0x008D and blocks[2].qty == 2,
-      blocks[2] and string.format("start=0x%04X qty=%d", blocks[2].start, blocks[2].qty))
+local addresses = {0,46,49,55,56,101,103,105,107,129}
+local qty = {2,1,1,1,1,2,2,2,2,1}
+check("独立轮询 10 块", #blocks == 10)
+for i, addr in ipairs(addresses) do
+    local b = blocks[i]
+    check("FC03 " .. addr, b and b.dev == DEV and b.fc == 3 and b.start == addr and b.qty == qty[i])
+end
 
 -- ---------- 未采集：0x06 从站忙 ----------
 check("未采集读 46401 → 0x06", select(2, rt.read(1, 3, 6400, 2)) == 0x06,
@@ -144,15 +147,15 @@ check("原始采集点语义值 = 1234（未乘变比）", select(1, rt.get("ene
       select(1, rt.get("energy_forward_raw")))
 
 local ds = require "data_src"
-local power = blocks[3]
-check("块3 = FC03 0x016A qty2", power and power.dev == DEV and power.fc == 3
-      and power.start == 0x016A and power.qty == 2)
+local power = blocks[9]
+check("块9 = FC03 0x006B qty2", power and power.dev == DEV and power.fc == 3
+      and power.start == 0x006B and power.qty == 2)
 rt.on_poll(power, {0xFFFF, 0xFB2E}, 0)  -- -1234
 local all = ds.point_values()
 check("MQTT 原始电量 = 12.34 kWh", math.abs(all[1].values[1] - 12.34) < 1e-6
       and ds.slot_of(1, "energy_forward_raw").data == all[1].values[1])
-check("MQTT 第五点 = -246.8 kW", all[5].tag == "power_active_total"
-      and math.abs(all[5].values[1] + 246.8) < 1e-6
+check("MQTT 第五点 = -1.234 kW", all[5].tag == "power_active_total"
+      and math.abs(all[5].values[1] + 1.234) < 1e-6
       and ds.slot_of(1, "power_active_total").data == all[5].values[1])
 check("MQTT 不改正向有功电能", all[4].values[1] == 246800)
 rt.on_poll(power, nil, 0x0B)
@@ -170,7 +173,7 @@ check("PT=CT=1 → 12.34 kWh", v1 and math.abs(v1 - 12.34) < 0.0001, v1)
 
 -- ---------- 变比为 0：0x0B（不按 1 兜底）----------
 rt.store.write_down("ct_ratio", { 0 }, 0)
-check("CT=0 时功率无效", ds.point_values()[5].errcode == 0x0B and ds.slot_of(1, "power_active_total").data == nil)
+check("功率独立于变比读数", ds.point_values()[5].errcode == 0 and ds.slot_of(1, "power_active_total").data ~= nil)
 check("CT=0 → 0x0B", select(2, rt.read(1, 3, 6400, 2)) == 0x0B,
       select(2, rt.read(1, 3, 6400, 2)))
 
@@ -191,8 +194,8 @@ check("读 46400（6400 之前）→ 0x02", select(2, rt.read(1, 3, 6399, 1)) ==
 -- ---------- MQTT 点位清单（Q14：接受多报内部点）----------
 local ids = {}
 for _, pid in ipairs(rt.point_ids()) do ids[#ids + 1] = pid end
-check("MQTT tag = 5 个且顺序一致",
-      #ids == 5 and table.concat(ids, ",") == "energy_forward_raw,pt_ratio,ct_ratio,energy_forward_active,power_active_total",
+check("MQTT tag = 11 个且顺序一致",
+      #ids == 11 and table.concat(ids, ",") == "energy_forward_raw,pt_ratio,ct_ratio,energy_forward_active,power_active_total,voltage_a,current_a,power_active_a,power_active_b,power_active_c,frequency",
       table.concat(ids, ","))
 
 -- ---------- meter_index 偏移（电表2 → 46501）----------
@@ -212,6 +215,19 @@ check("pt_index.load(8) 可用", pt_index.load(8) ~= nil)
 check("pt_index.load(9) 可用", pt_index.load(9) ~= nil)
 check("pt_index.load(1) 返回 nil（EHV 专用不在本表）", pt_index.load(1) == nil)
 check("pt_index.load(99) 返回 nil（未注册编号）", pt_index.load(99) == nil)
+
+-- 回放现场 12-25 09:21:06 第 3 轮，验证各点的上报和单点查询。
+local samples = {{0,0x16EA},{0x090A},{0x086C},{1},{1},{0,0x10CF},{0,0x1022},{0,0x1059},{0,0x314B},{0x138B}}
+for i, b in ipairs(rt.poll_blocks()) do rt.on_poll(b, samples[i], 0) end
+local values = ds.point_values()
+for i, expected in ipairs({58.66,1,1,5866,12.619,231.4,21.56,4.303,4.130,4.185,50.03}) do
+    local tag = GOLDEN[i][1]
+    local slot = ds.slot_of(1, tag)
+    check("现场回放 " .. tag, values[i].tag == tag and slot.errcode == 0
+          and math.abs(slot.data - expected) < 1e-6 and values[i].values[1] == slot.data)
+end
+local energy = rt.read(1, 3, 6500, 2)
+check("现场回放 U2 电量 58.66 kWh", math.abs(codec.decode("f32", energy, {order="ABCD"})-58.66)<0.001)
 
 print(string.format("\n===== %s: %d/%d =====", fail == 0 and "ALL PASS" or "HAS FAIL", pass, pass + fail))
 if fail > 0 then os.exit(1) end

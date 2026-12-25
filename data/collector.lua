@@ -72,6 +72,7 @@ function _M.init(model, point_store, opts)
     for _, d in ipairs(modbus) do
         local limit = is_bit_fc(d.fc) and max_bits or max_regs
         if not cur
+            or (model.meta and model.meta.separate_reads) -- 保留逐点请求边界
             or cur.dev ~= d.dev
             or cur.fc ~= d.fc
             or d.addr ~= cur.start + cur.qty
