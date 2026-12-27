@@ -72,7 +72,7 @@ local TOPIC_HANDLERS = {
         -- 下行: { t:"call", d:{ dev_id:{ ts:{tag1, tag2}, mid:1234 } } }
         --       ts 缺省或空数组 → 返回该设备全部点位
         -- 上行: { t:"callack", ti:"...", d:{ dev_id:{ tag1:{q,t,v}, mid } } }
-        call = function(msg)
+        call = function(msg, source)
             sys.taskInit(function()
                 if not store_ready() then
                     log.warn("mqtt.down", "call store 未就绪")
@@ -80,7 +80,7 @@ local TOPIC_HANDLERS = {
                 end
 
                 for dev_id, body in pairs(msg.d or {}) do
-                    local did = norm_dev(dev_id)
+                    local did = source.id == "B" and 1 or norm_dev(dev_id)
                     local mid = body.mid
                     local result = {}
 
@@ -113,11 +113,14 @@ local TOPIC_HANDLERS = {
                         end
                     end
 
+                    if source.id == "B" then
+                        result = source.company.numeric_points(result)
+                    end
                     -- 协议：mid 放在设备对象里，和 tag 平级
                     if mid ~= nil then result.mid = mid end
 
                     local payload = up.with_time("callack", now_str(), { [dev_id] = result })
-                    sender.publish(topics.UP_DATA, payload, 1)
+                    sender.reply(source, payload)
                 end
             end)
         end,
@@ -125,7 +128,7 @@ local TOPIC_HANDLERS = {
         -- set 下发写入：
         -- 下行: { t:"set", d:{ dev_id:{ tag1:val1, tag2:val2, mid:1234 } } }
         -- 上行: { t:"setack", d:{ dev_id:{ r:{success:"all"} 或 {fail:[...],not_found:[...]}, mid } } }
-        set = function(msg)
+        set = function(msg, source)
             sys.taskInit(function()
                 if not store_ready() then
                     log.warn("mqtt.down", "set store 未就绪")
@@ -139,8 +142,8 @@ local TOPIC_HANDLERS = {
                 if config.get(enable_key) ~= true then
                     log.warn("mqtt.down", "set 被禁止", enable_key .. "=false")
                     for dev_id, body in pairs(msg.d or {}) do
-                        sender.publish(topics.UP_DATA,
-                            ack.build("setack", dev_id, { fail = { "disabled" } }, body.mid), 1)
+                        sender.reply(source,
+                            ack.build("setack", dev_id, { fail = { "disabled" } }, body.mid))
                     end
                     return
                 end
@@ -148,7 +151,7 @@ local TOPIC_HANDLERS = {
                 local any_written = false
 
                 for dev_id, body in pairs(msg.d or {}) do
-                    local did = norm_dev(dev_id)
+                    local did = source.id == "B" and 1 or norm_dev(dev_id)
                     local mid = body.mid
                     local fail_tags = {}
                     local not_found_tags = {}
@@ -196,8 +199,8 @@ local TOPIC_HANDLERS = {
                         if #fail_tags > 0 then result.fail = fail_tags end
                         if #not_found_tags > 0 then result.not_found = not_found_tags end
                     end
-                    sender.publish(topics.UP_DATA,
-                        ack.build("setack", dev_id, result, mid), 1)
+                    sender.reply(source,
+                        ack.build("setack", dev_id, result, mid))
                 end
 
                 -- 协议 2.4 注：写入成功后 iot 不会改自己的实时数据，需要补一条 real。
@@ -288,9 +291,13 @@ local TOPIC_HANDLERS = {
 -- ============================================================
 -- 对外唯一入口
 -- ============================================================
-function down.dispatch(topic, payload)
+function down.dispatch(topic, payload, source)
+    local allowed = source and topics.SUBSCRIPTIONS[source.id]
+    if not allowed or allowed[topic] == nil then return false end
+    if source.id == "B" and source.closed then return false end
     -- 1. 按 topic 找 handler 表
-    local handlers = TOPIC_HANDLERS[topic]
+    -- 通过来源白名单后，两路共用同一组设备 call/set 处理器。
+    local handlers = TOPIC_HANDLERS[source.id == "B" and topics.SUB_DATA or topic]
     if not handlers then
         log.warn("mqtt.down", "无 handler 的 topic", topic)
         return false
@@ -303,6 +310,13 @@ function down.dispatch(topic, payload)
         return false
     end
 
+    if source.id == "B" then
+        local valid, filtered = pcall(source.company.request, msg)
+        if not valid then log.error("mqtt.down.B", filtered) end
+        if not valid or not filtered then return true end -- 同项目其他设备的消息
+        msg = filtered
+    end
+
     -- 3. 按 type 找 handler
     local handler = handlers[msg.t]
     if not handler then
@@ -311,7 +325,7 @@ function down.dispatch(topic, payload)
     end
 
     -- 4. 执行 handler（handler 里自己起独立 task，这里同步调用完就返回）
-    handler(msg)
+    handler(msg, source)
     return true
 end
 

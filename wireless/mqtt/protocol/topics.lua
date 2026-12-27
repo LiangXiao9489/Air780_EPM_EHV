@@ -25,11 +25,16 @@ topics.SUB_DATA    = "/s/" .. SN     -- 主业务下行：call（查询）、set
 topics.SUB_CONTROL = "/scr/" .. SN   -- 控制下行：indexReal、his、ctr
 topics.SUB_CFG     = "/s2/" .. SN    -- 网关自身参数下行：call（读）、set（写）
 
--- 订阅表（basic.lua subscribe 时直接用）
+-- 订阅表同时作为接收白名单，新增管理主题默认只对 A 开放。
 topics.SUB_TABLE = {
     [topics.SUB_DATA]    = 0,
     [topics.SUB_CONTROL] = 0,
     [topics.SUB_CFG]     = 0,
+}
+
+topics.SUBSCRIPTIONS = {
+    A = topics.SUB_TABLE,
+    -- B 项目订阅在 A 启动后注册，未配置时无 B 入口。
 }
 
 -- ============================================================

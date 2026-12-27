@@ -6,27 +6,24 @@
 @usage
 本文件负责"一条或多条订阅主题收到下行 JSON 后怎么处理"：
 1、mqtt 回调里只做入队（receiver.proc），保证不阻塞 mqtt/socket 上下文；
-2、本模块自己的 task 等待 "MQTT_RECV" 消息，醒来后把队列一次取空；
+2、每路独立 task 等待 "MQTT_RECV" 消息，醒来后把队列一次取空；
 3、解析与分发统一交给 protocol/down 的 dispatch。
 
 队列有上限，满时丢最旧的一条并告警，避免服务器狂推导致内存耗尽。
 
 本文件的对外接口有1个：
-1、receiver.proc(topic, payload, metas)：由 basic.lua 的 mqtt 事件回调调用。
+1、receiver.proc(topic, payload, metas, source)：由 basic.lua 的 mqtt 事件回调调用。
 ]]
 
 local receiver = {}
 local down     = require "down"
 
-receiver.TASK_NAME = "mqtt_receiver"
+local channels = { A = {task = "mqtt_receiver"}, B = {task = "mqtt_receiver_b"} }
 
 -- 队列上限：下行突发时最多缓存这么多条，超出丢最旧
 local MAX_QUEUE = 32
 -- 单行日志最大长度：超过则分段打印，避免被日志系统截断
 local LOG_CHUNK = 256
-
--- 下行待处理队列，元素结构：{topic=string, payload=string, metas=table}
-local recv_queue = {}
 
 -- 计算分段末尾，避免把一个 UTF-8 汉字截成两半
 local function chunk_end(text, start, size)
@@ -46,8 +43,8 @@ local function chunk_end(text, start, size)
 end
 
 -- 分段打印，避免超长 JSON 被截断
-local function log_payload(topic, text)
-    log.info("mqtt.recv", "topic:", topic, "len:", #text)
+local function log_payload(topic, text, id)
+    log.info("mqtt.recv", id, "topic:", topic, "len:", #text)
     local i = 1
     while i <= #text do
         local stop = chunk_end(text, i, LOG_CHUNK)
@@ -57,24 +54,25 @@ local function log_payload(topic, text)
 end
 
 -- 下行处理 task：队列有数据就取出来处理
-local function recv_task_func()
+local function recv_task_func(channel)
+    local recv_queue = channel.queue
     while true do
         -- 60 秒超时兜底，即使通知消息丢了也能把队列里的数据处理掉
-        sys.waitMsg(receiver.TASK_NAME, "MQTT_RECV", 60000)
+        sys.waitMsg(channel.task, "MQTT_RECV", 60000)
 
         -- 一次取空，顺手清掉多余的 "MQTT_RECV" 通知，避免空转
-        sys.cleanMsg(receiver.TASK_NAME)
+        sys.cleanMsg(channel.task)
 
         while #recv_queue > 0 do
             local item = table.remove(recv_queue, 1)
             local text = tostring(item.payload or "")
             local topic = tostring(item.topic)
 
-            -- 先打印原始 payload（分段，避免超长截断）
-            log_payload(topic, text)
+            -- B 为项目共享主题，避免将其他设备的命令打印到本机。
+            if item.source.id == "A" then log_payload(topic, text, item.source.id) end
 
             -- 交给 protocol/down 解析 + 按 topic/type 分发
-            local ok = down.dispatch(topic, text)
+            local ok = down.dispatch(topic, text, item.source)
             if not ok then
                 log.warn("mqtt.recv", "dispatch 未处理", "topic=", topic)
             end
@@ -83,7 +81,9 @@ local function recv_task_func()
 end
 
 -- 下行数据入口：只入队，不做耗时操作（运行在 mqtt 回调上下文）
-function receiver.proc(topic, payload, metas)
+function receiver.proc(topic, payload, metas, source)
+    local channel = channels[source.id]
+    local recv_queue = channel.queue
     -- 收到任何下行数据都喂一次网络看门狗
     sys.publish("FEED_NETWORK_WATCHDOG")
 
@@ -92,10 +92,13 @@ function receiver.proc(topic, payload, metas)
         log.warn("mqtt.recv", "queue full, drop oldest")
     end
 
-    recv_queue[#recv_queue + 1] = {topic = topic, payload = payload, metas = metas}
-    sys.sendMsg(receiver.TASK_NAME, "MQTT_RECV")
+    recv_queue[#recv_queue + 1] = {topic = topic, payload = payload, metas = metas, source = source}
+    if #recv_queue == 1 then sys.sendMsg(channel.task, "MQTT_RECV") end
 end
 
-sys.taskInitEx(recv_task_func, receiver.TASK_NAME)
+for _, channel in pairs(channels) do
+    channel.queue = {}
+    sys.taskInitEx(function() recv_task_func(channel) end, channel.task)
+end
 
 return receiver

@@ -85,7 +85,7 @@ Air780_EPM_EHV/
 │
 ├── device/
 │   ├── ext_wdt.lua                外部看门狗 Air153C（GPIO28，本地 GPIO 喂狗）
-│   ├── net_led.lua                NET LED（GPIO27），按 MQTT 连接状态常亮/快闪
+│   ├── net_led.lua                NET LED（GPIO27），未配置项目慢闪，双在线常亮，其他快闪
 │   └── reset_btn.lua              Reload 按键（EPM GPIO30 / EHV GPIO26），长按 7 秒恢复出厂
 │
 ├── wireless/
@@ -96,7 +96,7 @@ Air780_EPM_EHV/
 │   │   └── net_watchdog.lua       5 分钟无网络喂狗重启（main.lua 默认注释掉，需要时放开）
 │   └── mqtt/
 │       ├── basic.lua              MQTT 连接调度；CLIENT_ID="YEDtest_<板型>_mqtt_<UID>"，CONNACK 独立超时
-│       ├── sender.lua             上行队列（MAX_QUEUE=64 / MAX_RETRY=3 / 1s 重试 / 10s ACK 超时）
+│       ├── sender.lua             独立上行队列（A 64 条、B 16 条 / MAX_RETRY=3 / 1s 重试 / 10s ACK 超时）
 │       ├── receiver.lua           下行入队（MAX_QUEUE=32）；失败只 warn 不丢弃
 │       └── protocol/
 │           ├── topics.lua         唯一的 topic 字符串来源（SN=mcu.unique_id():toHex()）
@@ -245,12 +245,13 @@ meta = {
 上行从站地址 = site_cfg.up_slave_addr（缺省回落 meta.uplink_dev / dev_id）
 ```
 
-站点身份三参数（`/site_cfg.json`，均重启生效）：
+站点身份参数（`/site_cfg.json`，均重启生效）：
 
 | 参数 | 范围 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `point_table_id` | 2~10 / 9999 | 9999 | 选哪套点表 |
 | `up_slave_addr` | 1~247 | 1 | 上位机对本网关的从站地址 |
+| `project_id` | 1~64 位英文字母、数字、短横线或下划线 | `needSetProjectId` | B 公司项目，重启生效 |
 | `meter_index` | 1~32 | 1 | 第几台表，每台 +100 寄存器 |
 
 ### 4.2.2 热泵点表（point_table_id=2）
@@ -486,8 +487,11 @@ MQTT 正向有功电能 `energy_forward_active` 和 U2 电量均为寄存器整�
 
 ### 5.1 Broker
 
-- 地址：`broker.emqx.io:1883`（部署常量，`wireless/mqtt/basic.lua` 顶部）
-- 账密：空（测试环境）
+- A 运维端使用 `broker.emqx.io:1883`，保留原主题和空账号。公共测试服务无法隔离其他用户，联调请使用隔离台架。
+- B 公司端使用 `114.251.165.201:39116`，仅订阅 `/s/${project_id}`、发布 `/d/${project_id}`。连接参数固定在 `wireless/mqtt/basic.lua`，不支持远程修改。两路均使用 TCP 明文，源码及固件含凭据，请勿公开分发。
+- 两路独立收发和重连。仅 A 触发原有心跳、配置和抓包事件。项目未设置时只启动 A，NET 亮 1 秒、灭 1 秒。项目已设置时两路订阅成功常亮，任一未就绪则亮 50 ms、灭 50 ms。
+- 定时 `real`、`change` 和写成功后的 `real` 共用同一批点位和时间，分别编码。A 保留设备编号，B 将内部设备 1 映射为网关 SN。`callack`、`setack` 仅回请求方，`mid` 原样返回。快速上报仅 A 可发起和接收。
+- A 保留断线队列。B 断线清队列，离线不缓存。启用 `report_real_enable` 时，B 首次连接或重连在点表和校时就绪后单独发送当前全量，不影响整点上报和变化快照。
 - 协议版本：v3.1.1（LuatOS 内置 mqtt 库）
 - 心跳：60s
 
@@ -498,7 +502,24 @@ SN = mcu.unique_id():toHex()                      -- 例："03230619179356C9"
 CLIENT_ID = "YEDtest_" .. board.name .. "_mqtt_" .. SN   -- 例："YEDtest_EPM_mqtt_03230619179356C9"
 ```
 
-### 5.3 主题
+B 的 Client ID 在上述 A 的 ID 末尾追加 `_B`。调试工具应另取唯一 Client ID。
+
+#### 项目设置和旧版 OTA 验收
+
+使用 `specialMQTTX` 通过 A 读取网关参数，在网关配置中设置“所属项目 ID”。设备树“地点”仅供本地分组。ID 区分大小写，填完整名称如 `enering-gateway-hefei`，不含路径。通过 A 的 `/s2/${SN}` 写入示例：
+
+```json
+{"t":"set","d":{"03230619179356C9":{"project_id":"enering-gateway-hefei","mid":101}}}
+```
+
+修改后读取的是已保存的值。确认 `setack` 成功和 `sys_need_reboot=1` 后手动重启，重启前 B 重连仍使用旧项目。填精确值 `needSetProjectId` 可在重启后停用 B。新固件包需包含 `wireless/mqtt/protocol/company.lua`。
+
+1. 先用 EPM、EHV 本地板从缺少 project_id 的旧版实际 OTA。收到两阶段应答后，仍需等 A 重新上线，通过 /s2 查 fw，核对点表、地址、台号、串口和原有数据。项目默认未配置，NET 慢闪。验证此状态下仍可再次 OTA。
+2. 写项目并重启后，确认两路 subscribe success 和 NET 常亮。对比 A 的 `/d/${SN}` 中 `d["1"]` 与 B 的 `/d/enering-gateway-hefei` 中 `d["03230619179356C9"]`。按本机 SN 替换示例。
+3. 在 B 的 `/s/enering-gateway-hefei` 发 `{"t":"call","d":{"03230619179356C9":{"ts":[],"mid":42}}}`。确认仅目标网关回应，键为其 SN。其他 SN、数字键 1 都应被忽略。用隔离台架验证 set 和批量消息，每台网关只处理自己的 SN。A 仍用 `/s/${SN}` 和数字设备键。
+4. 单独断开 B 后验证 A 的设备查询、参数、心跳和 OTA。B 重连时只发当前全量。恢复出厂后确认清除项目，保留从站地址和台号。
+
+### 5.3 A 运维端主题
 
 | 方向 | 主题 | 内容 |
 | --- | --- | --- |
@@ -630,7 +651,8 @@ report_change_enable
 u2_reply_delay_ms
 write_through_en
 
-# EPM 站点身份（存 /site_cfg.json，恢复出厂保留）
+# 站点身份（存 /site_cfg.json）
+project_id           (requires_reboot, EPM / EHV)
 point_table_id       (requires_reboot, 仅 EPM)
 up_slave_addr        (requires_reboot, 仅 EPM)
 meter_index          (requires_reboot, 仅 EPM)
@@ -660,7 +682,7 @@ local_sample_ms      (requires_reboot)
 
 set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 - `reboot`：先落盘再重启；
-- `factoryReset`：删除 `/gateway_cfg.json`（业务参数）后重启，恢复代码默认值；**保留 `/site_cfg.json`**（点表编号 / 上行从站地址 / 台序号）。
+- `factoryReset`：删除 `/gateway_cfg.json`（业务参数）后重启，恢复代码默认值；保留地址和台号，重置项目 ID 和 EPM 点表编号。
 
 动作不是配置项，**不落盘、不可读**。
 
@@ -731,7 +753,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 
 | 场景 | 表现 |
 | --- | --- |
-| broker 断线 | basic.lua 退避重连（5s → 10s → 20s → 30s 封顶），采集/从站继续工作 |
+| broker 断线 | basic.lua 各路独立等待 5s 后重连，采集/从站继续工作 |
 | 下行队列满（32 条） | receiver 不丢弃，只 warn；broker 端负责限流 |
 | 上行队列满（64 条） | sender 丢弃 + warn，继续维持采集链路 |
 | 485 问答超时（EPM u1） | uart_lock 超时释放，主站继续下一个从机 |
@@ -749,7 +771,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | 文件 | 内容 | 恢复出厂 |
 | --- | --- | --- |
 | `/gateway_cfg.json` | 业务参数（串口、上报、MQTT 等） | 删除 |
-| `/site_cfg.json` | 站点身份（`point_table_id` / `up_slave_addr` / `meter_index`） | **保留文件**；其中 `point_table_id` 重置为 9999，`up_slave_addr` / `meter_index` 保留 |
+| `/site_cfg.json` | 站点身份（`project_id` / `point_table_id` / `up_slave_addr` / `meter_index`） | **保留文件**；项目重置为 `needSetProjectId`，EPM 的 `point_table_id` 重置为 9999，`up_slave_addr` / `meter_index` 保留 |
 
 恢复出厂时除删除配置文件外，还会在重启前向 `/d3/${SN}` 发一条空 payload + retain=1 的消息，清除 broker 上保留的在线心跳（设备离线时发不出去，需平台按 `ts` 老化处理）。
 

@@ -15,7 +15,7 @@ require 即启动一个 task，负责三件事：
 数据来源：data_src.point_values()（新模型 runtime_v2 单栈）
   EPM：master 轮询 u1 从机填充的缓存
   EHV：sampler 本地采样 DI/DO 填充的缓存
-上行出口：sender.publish(topics.UP_DATA, payload, 1)
+上行出口：sender.report 双发常规数据，快速上报仅发 A。
 
 协议要点（见 mqtt协议内容.md）：
 - tag 内 q 是质量位 0/1，采集成功必须为 "1"，否则服务端不存储；
@@ -172,6 +172,29 @@ end
 -- ============================================================
 -- 三种上报
 -- ============================================================
+-- B 上线只发当前值，等待数据层和校时就绪，不改变 A 的变化快照和整点计划。
+local pending_b
+sys.subscribe("MQTT_B_READY", function(session)
+    pending_b = session
+    sys.publish(WAKE_TOPIC, "B_READY")
+end)
+
+local function send_initial_b()
+    if not pending_b then return end
+    if pending_b.closed or pending_b ~= sender.company.current_session()
+       or config.get("report_real_enable") ~= true then
+        pending_b = nil
+        return
+    end
+    if not store_ready() or not time_ok("real") then return end
+    local d = build_data(nil, nil)
+    if not has_any(d) then return end
+    if sender.report_company("real", now_str(), d) then
+        pending_b = nil
+        log.info("mqtt.report", "B 上线补发当前 real")
+    end
+end
+
 local function send_real(boundary_ts)
     if not store_ready() then return end
     if not time_ok("real") then return end
@@ -179,7 +202,8 @@ local function send_real(boundary_ts)
     local d = build_data(nil, boundary_ts)
     if not has_any(d) then return end
 
-    sender.publish(topics.UP_DATA, up.with_time("real", now_str(boundary_ts), d), 1)
+    sender.report("real", now_str(boundary_ts), d)
+    pending_b = nil  -- 同时到达整点时，常规全量已覆盖上线快照
     commit_snapshot()
     log.info("mqtt.report", "real 上报完成", "ti=" .. now_str(boundary_ts))
 end
@@ -195,7 +219,7 @@ function report.send_real_after_set()
     local d = build_data(nil, nil)
     if not has_any(d) then return end
 
-    sender.publish(topics.UP_DATA, up.with_time("real", now_str(now), d), 1)
+    sender.report("real", now_str(now), d)
     -- 更新快照，避免同一次写入又被 change 重复上报
     commit_snapshot()
     log.info("mqtt.report", "set 后补发 real", "ti=" .. now_str(now))
@@ -208,7 +232,7 @@ local function send_change()
     local d, any = diff_data()
     if not any then return end
 
-    sender.publish(topics.UP_DATA, up.with_time("change", now_str(), d), 1)
+    sender.report("change", now_str(), d)
     log.info("mqtt.report", "change 上报完成")
 end
 
@@ -335,13 +359,14 @@ local function report_task()
     local last_real_ts = os.time() - (os.time() % init_period)
 
     while true do
+        send_initial_b()
         local now = os.time()
 
         local period_min = tonumber(config.get("upload_interval_min")) or 5
         if period_min < 1 then period_min = 1 end
         local period = period_min * 60
 
-        -- 主动上行开关（默认关闭）：每轮重读，set 后实时生效
+        -- 主动上行开关（默认开启）：每轮重读，set 后实时生效
         local real_enable   = config.get("report_real_enable") == true
         local change_enable = config.get("report_change_enable") == true
 
@@ -363,7 +388,7 @@ local function report_task()
         if wait_ms < 50 then wait_ms = 50 end
 
         -- 被 indexReal 指令 / DI 变化唤醒时会提前返回，下一轮重新计算
-        local woke = sys.waitUntil(WAKE_TOPIC, wait_ms)
+        local woke, reason = sys.waitUntil(WAKE_TOPIC, wait_ms)
 
         -- 醒来后用当前时钟重新算整点，绝不使用睡前的值
         now = os.time()
@@ -410,7 +435,7 @@ local function report_task()
         end
 
         -- 变化上报：到达周期检测；或者被 DI 变化事件唤醒时立刻检测一次
-        local forced = woke and (now >= last_change_check + CHANGE_MIN_INTERVAL_SEC)
+        local forced = woke and reason ~= "B_READY" and (now >= last_change_check + CHANGE_MIN_INTERVAL_SEC)
         if forced or now >= last_change_check + change_sec then
             -- 关闭时仍推进检测时间，避免关闭期间积压
             if change_enable and not did_real then send_change() end

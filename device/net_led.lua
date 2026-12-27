@@ -1,23 +1,5 @@
---[[
-@module  net_led
-@summary NET LED 状态指示：MQTT 已连 → 常亮；否则快闪
-@version 1.0
-@date    2026.11.18
-@usage
-两板 NET LED 均为 GPIO27（高电平亮），引脚从 profile.led_pin 取。
-
-状态机：
-  mqtt_online = true   → 常亮
-  mqtt_online = false  → 快闪（100ms 周期）
-
-事件源（wireless/mqtt/basic.lua publish）：
-  "MQTT_CONNECTED"      connect success 时触发
-  "MQTT_DISCONNECTED"   任何断开/异常/重连时触发（含 broker 拒绝、IP 丢失、被动断开）
-
-启动时默认 mqtt_online=false，先快闪着等网络。
-本文件没有对外接口，main.lua 中 require "net_led" 即自动运行。
-]]
-
+-- 没有项目时慢闪，已配置但未全部在线时快闪，双在线常亮。
+local half_period = require("config").active_project and 50 or 1000
 local board   = require "board"
 local profile = board.profile
 
@@ -32,20 +14,12 @@ end
 local mqtt_online = false
 
 -- 事件回调（只改状态，task 负责刷灯）
-local function on_connected()
-    mqtt_online = true
-    log.info("net_led", "MQTT 已连接 → 常亮")
-end
-
-local function on_disconnected()
-    if mqtt_online then
-        log.warn("net_led", "MQTT 已断开 → 快闪")
+sys.subscribe("MQTT_ALL_ONLINE", function(online)
+    if mqtt_online ~= online then
+        mqtt_online = online
+        log.info("net_led", online and "双 MQTT 在线 → 常亮" or "MQTT 未全部在线 → 快闪")
     end
-    mqtt_online = false
-end
-
-sys.subscribe("MQTT_CONNECTED",    on_connected)
-sys.subscribe("MQTT_DISCONNECTED", on_disconnected)
+end)
 
 -- 主 task：根据状态决定灯行为
 local function net_led_task()
@@ -57,14 +31,14 @@ local function net_led_task()
             gpio.set(LED_PIN, 1)
             sys.wait(1000)
         else
-            -- 快闪：100ms 周期（50ms 亮 + 50ms 灭）
+            -- 依照启动时的项目状态闪烁
             gpio.set(LED_PIN, 1)
-            sys.wait(50)
+            sys.wait(half_period)
             gpio.set(LED_PIN, 0)
-            sys.wait(50)
+            sys.wait(half_period)
         end
     end
 end
 
 sys.taskInit(net_led_task)
-log.info("net_led", "已启动（初始状态：离线快闪）")
+log.info("net_led", half_period == 50 and "等待双连接，快闪" or "项目未配置，慢闪")

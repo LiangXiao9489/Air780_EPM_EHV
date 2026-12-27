@@ -9,7 +9,7 @@
 文件分成两个（v3.0 起）：
   /gateway_cfg.json  业务参数：上报周期、变化阈值、MQTT/串口参数等
                      恢复出厂（长按 7 秒）会删除本文件
-  /site_cfg.json     站点身份：point_table_id / up_slave_addr / meter_index
+  /site_cfg.json     站点身份：project_id / point_table_id / up_slave_addr / meter_index
                      恢复出厂不删除（否则多台网关会撞从站地址）
 
 优先级（仅串口参数涉及）：
@@ -86,7 +86,13 @@ end
 -- meter_index   第几台设备，用于计算上行寄存器基址（EPM 第几台表 / EHV 第几台循环泵）
 --               两板都通过 MQTT 暴露；EHV 的它只偏移上行地址，不改变频器下行从站号
 -- ============================================================
-local SITE_DEFAULT = {}
+local UNSET_PROJECT = "needSetProjectId"
+local SITE_DEFAULT = { project_id = UNSET_PROJECT }
+
+function _M.valid_project(value)
+    return type(value) == "string" and #value >= 1 and #value <= 64
+        and value:match("^[a-zA-Z0-9_-]+$") ~= nil
+end
 local SITE_KEYS    = {}
 
 -- 未配置点表的哨兵值：合法但不对应任何点表，上电后进入保活模式等待远程下发
@@ -128,8 +134,8 @@ local function read_file(path)
     if not f then return nil end
     local raw = f:read("*a")
     f:close()
-    local t = json.decode(raw)
-    if type(t) ~= "table" then
+    local ok, t = pcall(json.decode, raw)
+    if not ok or type(t) ~= "table" then
         log.warn("config", "文件损坏，按空表处理", "文件=" .. path)
         return {}
     end
@@ -140,6 +146,7 @@ end
 -- 内部：加载 site 文件（缺失则用默认值创建）
 -- ============================================================
 local site_existed = false
+local using_backup = false
 
 local function load_site()
     -- 仅"站点身份"有定义的板型才建/读 site 文件（EPM / EHV）
@@ -149,9 +156,18 @@ local function load_site()
     end
 
     local t = read_file(SITE_PATH)
+    if not t or not next(t) then
+        local backup = read_file(SITE_PATH .. ".bak")
+        if backup and next(backup) then
+            t = backup
+            using_backup = true
+            log.warn("config", "站点配置从备份恢复")
+        end
+    end
     if t then
         site_existed = true
         scfg = t
+        if not _M.valid_project(scfg.project_id) then scfg.project_id = nil end
         log.info("config", "站点配置已加载", "文件=" .. SITE_PATH)
     else
         scfg = {}
@@ -235,11 +251,53 @@ function _M.has(key)
     return cfg[key] ~= nil
 end
 
--- 写参数：改内存 + 立刻落盘到对应文件
+-- 站点写入前保留可恢复的旧值，读回成功后才替换内存。正常升级不迁移旧文件。
+local function verified_write(path, raw)
+    local f = io.open(path, "w")
+    if not f then return false end
+    f:write(raw)
+    f:close()
+    f = io.open(path, "r")
+    if not f then return false end
+    local actual = f:read("*a")
+    f:close()
+    return actual == raw
+end
+
+local function save_site(next_site)
+    local raw = json.encode(next_site)
+    local backup = SITE_PATH .. ".bak"
+    if not raw then return false end
+    -- 上次写入中断时，不能再次截断唯一有效的备份。
+    if not using_backup then
+        local previous = json.encode(scfg)
+        if not previous or not verified_write(backup, previous) then return false end
+        using_backup = true
+    end
+    if not verified_write(SITE_PATH, raw) then return false end
+    using_backup = false
+    scfg = next_site
+    os.remove(backup)
+    return true
+end
+
+local function update_site(changes)
+    local copy = {}
+    for k,v in pairs(scfg) do copy[k] = v end
+    for k,v in pairs(changes) do copy[k] = v end
+    local ok, saved = pcall(save_site, copy)
+    if not ok or not saved then
+        log.error("config", "站点配置保存失败")
+        return false
+    end
+    return true
+end
+
+-- 写参数：站点身份需读回确认
 function _M.set(key, val)
     if SITE_KEYS[key] then
-        scfg[key] = val
-        save_to(SITE_PATH, scfg)
+        if key == "project_id" and not _M.valid_project(val) then return false end
+        return update_site({[key] = val})
     else
         cfg[key] = val
         save_to(CONFIG_PATH, cfg)
@@ -312,12 +370,11 @@ end
 --            但保留 up_slave_addr / meter_index，避免多台网关恢复出厂后从站地址冲突
 function _M.factory_reset()
     log.warn("config", "恢复出厂设置！（保留站点从站地址与台号，点表重置为未配置）")
+    local reset = {project_id = UNSET_PROJECT}
+    if SITE_KEYS.point_table_id then reset.point_table_id = UNCONFIGURED_TABLE_ID end
+    if not update_site(reset) then return false end
     cfg = {}
     os.remove(CONFIG_PATH)
-    if SITE_KEYS.point_table_id then
-        scfg.point_table_id = UNCONFIGURED_TABLE_ID
-        save_to(SITE_PATH, scfg)
-    end
     log.info("config", "业务配置文件已删除，点表已重置为未配置，即将重启...")
 
     -- 重启前留给外部一次善后机会：MQTT 指令与长按按键两条恢复出厂路径都会走到这里。
@@ -337,6 +394,12 @@ end
 -- ============================================================
 load_site()
 load_gateway()
+
+-- 开机锁定运行项目。远程 set 只改待生效值，断线重连也不切换项目。
+local project = _M.get("project_id")
+if _M.valid_project(project) and project ~= UNSET_PROJECT then
+    _M.active_project = project
+end
 
 do
     local site_desc = (next(SITE_DEFAULT) ~= nil) and ("站点文件=" .. SITE_PATH) or "无站点文件"

@@ -19,7 +19,7 @@
   这样不用维护两份参数表，加板型只改 profile。
 
 连接后主动上报（本版新增）：
-  MQTT 连接成功（basic.lua publish "MQTT_CONNECTED"，即 NET LED 转常亮）后，
+  MQTT 连接成功（basic.lua publish "MQTT_CONNECTED"，仅 A 触发）后，
   主动向 /d2/${sn} 上报一次全量参数+状态，等价于服务端下发：
     { "t":"call", "d":{ "${sn}":{ "ts":[] } } }
   上报前等待系统时间同步，避免 t 字段出现 2000 年假时间戳。
@@ -91,7 +91,9 @@ PARAM_ORDER[#PARAM_ORDER + 1] = "modbus_trace_enable"
 PARAM_ORDER[#PARAM_ORDER + 1] = "modbus_trace_minutes"
 PARAM_ORDER[#PARAM_ORDER + 1] = "modbus_trace_port"
 
--- 站点身份，存 /site_cfg.json（恢复出厂保留），修改后重启生效
+-- 项目和点表恢复出厂时重置，地址、台号保留。
+REG.project_id = { type = "project", requires_reboot = true }
+PARAM_ORDER[#PARAM_ORDER + 1] = "project_id"
 -- EPM：点表编号(point_table_id) + 网关对上位机地址(up_slave_addr) + 台号(meter_index)
 -- EHV：点表固定 1 号（只读展示）+ 网关对上位机地址(up_slave_addr，默认 240) + 台号(meter_index)
 --      meter_index 只偏移上行地址（DI/DO/AI/AO 各区每台 +100），不改变频器下行从站号
@@ -252,7 +254,10 @@ local ACTIONS = {
 -- 参数校验：返回 转换后的值, 错误码（错误码为 nil 表示通过）
 -- ============================================================
 local function validate(meta, raw)
-    if meta.type == "number" then
+    if meta.type == "project" then
+        if config.valid_project(raw) then return raw end
+        return nil, "invalid_value"
+    elseif meta.type == "number" then
         local n = tonumber(raw)
         if n == nil then return nil, "invalid_value" end
         if math.floor(n) ~= n then return nil, "invalid_value" end   -- 本文件所有 number 参数都是整数
@@ -314,8 +319,11 @@ function cfg.on_set(dev_key, body)
                     trace_values[tag] = val
                 else
                     local old = config.get(tag)
-                    config.set(tag, val)
-                    if tostring(old) ~= tostring(val) then
+                    local saved = config.set(tag, val)
+                    if saved == false then
+                        fail_tags[#fail_tags + 1] = tag
+                        last_error = "save_failed"
+                    elseif tostring(old) ~= tostring(val) then
                         changed[tag] = tostring(val)
                         -- 只有真的改了值才标记待重启：全量回写未变化的需重启参数时不误报
                         if meta.requires_reboot then pending_reboot = true end
@@ -336,7 +344,7 @@ function cfg.on_set(dev_key, body)
                             end
                         end
                     end
-                    log.info("mqtt.cfg", "set 成功", tag, tostring(old) .. " -> " .. tostring(val))
+                    if saved ~= false then log.info("mqtt.cfg", "set 成功", tag, tostring(old) .. " -> " .. tostring(val)) end
                 end
 
             elseif READONLY[tag] then
@@ -412,7 +420,7 @@ function cfg.on_set(dev_key, body)
                 rtos.reboot()
             else
                 log.warn("mqtt.cfg", "执行动作 factoryReset")
-                config.factory_reset()   -- 内部 os.remove + rtos.reboot
+                if config.factory_reset() == false then last_error = "save_failed" end
             end
         end)
     end
