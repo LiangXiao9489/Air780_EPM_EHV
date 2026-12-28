@@ -69,11 +69,11 @@ function _M.init(model, uplink_write, point_store)
     for i = 1, #model.points do
         local p = model.points[i]
         local dev = point_dev(p, model)
-        if dev ~= nil then
+        if dev ~= nil and not p.internal then
             local key = tostring(dev)
             by_dev_tag[key] = by_dev_tag[key] or {}
             by_dev_tag[key][p.id] = p.id
-        else
+        elseif not p.internal then
             warn("点位无法确定设备号，MQTT 不可写", "point_id=" .. tostring(p.id))
         end
     end

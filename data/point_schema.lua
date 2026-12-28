@@ -16,7 +16,7 @@ up_slave_addr 等在 step3 地址展开时才介入）。任一规则不过 → 
 
 校验规则（v1，共 12 条；rule10/rule12 的最终地址范围在 step3 校验）：
   rule1  point.id 全局唯一
-  rule2  每个 point 有且仅有一个值源：downlink 或 from（strategy 必须附在 from 上）
+  rule2  每个 point 有且仅有一个值源：downlink、from 或只读 constant
   rule3  downlink.type / view.type 必须 codec 支持（u64/string/blob → 拒绝）
   rule4  downlink 字段完整：modbus_rtu 需 dev/fc/addr；local_gpio 需 ch
   rule5  view.reg_type ∈ {1,2,3,4}；view.dir ∈ {r,rw,w}
@@ -152,11 +152,15 @@ function _M.load(raw, opts)
         -- rule2: 有且仅有一个值源
         local has_dl = rp.downlink ~= nil
         local has_from = rp.from ~= nil
-        if has_dl and has_from then
+        if rp.constant ~= nil then
+            if has_dl or has_from or type(rp.constant) ~= "number" then
+                return nil, "rule2: constant 必须为唯一数值源: " .. id
+            end
+        elseif has_dl and has_from then
             return nil, string.format("rule2: 点 %s 同时声明了 downlink 和 from", id)
         end
-        if not has_dl and not has_from then
-            return nil, string.format("rule2: 点 %s 缺少值源（downlink 或 from）", id)
+        if not has_dl and not has_from and rp.constant == nil then
+            return nil, string.format("rule2: 点 %s 缺少值源（downlink、from 或 constant）", id)
         end
         if rp.strategy and not has_from then
             return nil, string.format("rule2: 点 %s 声明了 strategy 但没有 from（策略必须附在 from 点上）", id)
@@ -164,6 +168,9 @@ function _M.load(raw, opts)
         local p = {
             id = id,
             downlink = rp.downlink,
+            constant = rp.constant,
+            internal = rp.internal,
+            trigger_value = rp.trigger_value,
             from = rp.from,
             strategy = rp.strategy,
             args = rp.args,
@@ -238,6 +245,8 @@ function _M.load(raw, opts)
         local p = by_id[id]
         if p.downlink then
             writable[id] = has_w(p.downlink.rw)
+        elseif p.constant ~= nil then
+            writable[id] = false
         else
             -- from 点：可写性 = 源点可写 且 (无策略 或 策略可逆)
             local src_w = writable[p.from]
@@ -249,6 +258,10 @@ function _M.load(raw, opts)
             end
         end
         p.writable = writable[id]
+        if p.trigger_value ~= nil and (not p.writable or
+            (p.trigger_value ~= 0 and p.trigger_value ~= 1)) then
+            return nil, "触发命令需可写且 trigger_value 为 0 或 1: " .. id
+        end
     end
 
     -- 收集所有 downlink / view 用于重叠校验
@@ -337,6 +350,9 @@ function _M.load(raw, opts)
                 end
                 if not VALID_DIR[v.dir or ""] then
                     return nil, string.format("rule5: %s dir 非法: %s", vctx, tostring(v.dir))
+                end
+                if p.trigger_value ~= nil and (v.dir ~= "w" or v.reg_type ~= 1 or v.type ~= "bool") then
+                    return nil, vctx .. " 触发命令仅允许只写线圈"
                 end
                 if v.addr == nil then
                     return nil, string.format("rule5: %s 缺少 addr", vctx)

@@ -116,6 +116,14 @@ end
 --   返回 target_point, out_words / nil, 异常码
 -- ============================================================
 local function prepare_semantic(pid, value)
+    local point = store_ref.get_point(pid)
+    if point and point.constant ~= nil then return nil, nil, _M.EX_ILLEGAL_ADDR end
+    -- 脉冲命令先判断触发，再换成目标值。停机触发值为 1，下行值为 0。
+    if point and point.trigger_value ~= nil then
+        if value == 0 then return point, nil, 0 end
+        if value ~= 1 then return nil, nil, _M.EX_ILLEGAL_VALUE end
+        value = point.trigger_value
+    end
     -- 逆推到目标采集点
     local target_pid, target_val, terr = resolve_target(pid, value)
     if not target_pid then
@@ -148,6 +156,7 @@ end
 -- 提交：写总线 + 回填缓存
 -- ============================================================
 local function commit(tp, out_words)
+    if not out_words then return true end -- 命令清零，仅应答
     if not writer then
         warn("未注册下行 writer")
         return nil, _M.EX_DEVICE_FAILURE
@@ -245,7 +254,7 @@ function _M.write(up_dev, reg_type, addr, words)
     end
 
     -- 2. 预校验全部段（解码 + 逆换算 + 下行编码），任意一段非法则整帧不写
-    local plans = {}
+    local plans, triggered = {}, {}
     for _, seg in ipairs(segments) do
         local view = seg.view
         local v_up
@@ -272,6 +281,11 @@ function _M.write(up_dev, reg_type, addr, words)
         local tp, out_words, perr = prepare_semantic(seg.pid, v_sem)
         if not tp then
             return nil, perr
+        end
+        if out_words and store_ref.get_point(seg.pid).trigger_value ~= nil then
+            -- 同一帧不能同时对同一个寄存器下发启、停命令。
+            if triggered[tp.id] then return nil, _M.EX_ILLEGAL_VALUE end
+            triggered[tp.id] = true
         end
         plans[#plans + 1] = { tp = tp, words = out_words }
     end

@@ -128,6 +128,14 @@ check("手改生效", config.get("u1_baudrate") == 4800)
 config.bind_port_params(pt5.meta)
 check("换表后手改值被覆盖为 2400", config.get("u1_baudrate") == 2400)
 
+-- ===== 8. 大连 180GMC 仅覆盖下行口 =====
+local before_u2 = config.get("u2_baudrate")
+config.bind_port_params(pt_index.load(11).meta)
+s = snap()
+check("换 pt11 后 u1 = 19200/8/1/N",
+      s.u1_b == 19200 and s.u1_d == 8 and s.u1_s == 1 and s.u1_p == "N")
+check("pt11 保留上行波特率", config.get("u2_baudrate") == before_u2)
+
 -- ===== 清理临时文件 =====
 io.open = real_open
 os.remove(TMP_GW)

@@ -72,7 +72,14 @@ local function mqtt_value(p)
     local conv = p.mqtt_conv
     if not conv or v == nil or (err or 0) ~= 0 then return v, err, ts end
     v = v * conv.k
-    if conv.pt or conv.ct then
+    if conv.ratio then
+        -- Voltage uses PT alone, current uses CT alone.
+        local ratio, code = rt.get(conv.ratio)
+        if ratio == nil or (code or 0) ~= 0 or ratio <= 0 then
+            return nil, (code and code ~= 0) and code or 0x0B, ts
+        end
+        v = v * ratio
+    elseif conv.pt or conv.ct then
         local scaled, code = scale_ptct.forward(v, conv, { get = rt.get })
         if scaled == nil then return nil, code, ts end
         v = scaled

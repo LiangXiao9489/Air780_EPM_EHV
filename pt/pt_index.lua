@@ -27,6 +27,7 @@ M[7] = function() return require "pt7_cm530h"    end
 M[8] = function() return require "pt8_acrel"     end
 M[9] = function() return require "pt9_huanyu"    end
 M[10] = function() return require "pt10_HBZ_heat_meter" end
+M[11] = function() return require "pt11_180gmc_heat_pump" end
 
 -- 按编号取点表模块；编号未注册（含 9999 哨兵值）返回 nil
 function M.load(id)

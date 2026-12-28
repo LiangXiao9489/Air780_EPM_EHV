@@ -15,6 +15,7 @@ identity（恒等变换）不进本清单：它用 point.from 关键字表达，
 local _M = {}
 
 _M.list = {
+    gmc = { invertible = true }, -- 180GMC 设定值、模式、状态和水流开关
     pos_neg   = { invertible = false },   -- 正/负幅值拆分，不可逆
     scale_ptct = { invertible = false },  -- 按 PT/CT 变比放大（运行期读变比寄存器），不可逆
     signed_ptct = { invertible = false }, -- 符号拆分 + PT/CT 变比 + 单位换算（9 号表），不可逆
@@ -35,6 +36,11 @@ end
 -- 注意：必须写字面量 require，不能用 pcall(require, name) 动态拼接，
 --       否则打包工具无法识别依赖，设备上会出现「策略未注入」。
 local LOADERS = {
+    gmc = function()
+        local ok, mod = pcall(require, "gmc")
+        if ok then return mod end
+        if log and log.error then log.error("strategy_registry", "gmc", tostring(mod)) end
+    end,
     pos_neg = function()
         local ok, mod = pcall(require, "pos_neg")
         if not ok or type(mod) ~= "table" then

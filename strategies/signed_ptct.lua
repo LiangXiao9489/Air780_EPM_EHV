@@ -63,7 +63,8 @@ function _M.forward(v, args, ctx)
 
     -- 3) 工程单位换算：原始值 × PT × CT × k
     local k = args.k or 1
-    return v * pt * ct * k
+    -- 在乘变比之前转为浮点，避免 32 位整数中间结果溢出。
+    return (v * 1.0) * pt * ct * k
 end
 
 return _M

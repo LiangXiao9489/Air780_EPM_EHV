@@ -68,10 +68,31 @@ function _M.init(model, point_store, opts)
         return a.addr < b.addr
     end)
 
+    -- 显式指定的读块可跨过未映射的寄存器，仅将需要的字写入缓存。
+    local ranges = model.meta and model.meta.poll_ranges
     local list, cur = {}, nil
+    for _, r in ipairs(ranges or {}) do
+        local limit = is_bit_fc(r.fc) and max_bits or max_regs
+        if type(r.start) ~= "number" or type(r.qty) ~= "number" or r.start < 0
+            or r.qty < 1 or r.qty > limit or r.start + r.qty > 65536
+            or r.start % 1 ~= 0 or r.qty % 1 ~= 0 then
+            return false, "轮询块范围非法"
+        end
+        list[#list + 1] = { dev = r.dev, fc = r.fc, start = r.start, qty = r.qty, points = {} }
+    end
     for _, d in ipairs(modbus) do
         local limit = is_bit_fc(d.fc) and max_bits or max_regs
-        if not cur
+        if ranges then
+            cur = nil
+            for _, r in ipairs(list) do
+                if r.dev == d.dev and r.fc == d.fc and d.addr >= r.start
+                    and d.addr + d.count <= r.start + r.qty then
+                    if cur then return false, "重复覆盖轮询点: " .. d.point_id end
+                    cur = r
+                end
+            end
+            if not cur then return false, "轮询块未覆盖: " .. d.point_id end
+        elseif not cur
             or (model.meta and model.meta.separate_reads) -- 保留逐点请求边界
             or cur.dev ~= d.dev
             or cur.fc ~= d.fc
@@ -84,7 +105,10 @@ function _M.init(model, point_store, opts)
         cur.points[#cur.points + 1] = {
             pid = d.point_id, offset = d.addr - cur.start, count = d.count,
         }
-        cur.qty = cur.qty + d.count
+        if not ranges then cur.qty = cur.qty + d.count end
+    end
+    for _, r in ipairs(list) do
+        if #r.points == 0 then return false, "空轮询块" end
     end
     blocks_cache = list
 

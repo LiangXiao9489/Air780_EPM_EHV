@@ -71,7 +71,8 @@ function _M.init(model, opts)
 
     for i = 1, #model.points do
         local p = model.points[i]
-        order[#order + 1] = p.id
+        -- 内部寄存器只供采集和派生点使用，不作为 MQTT 标签发布。
+        if not p.internal then order[#order + 1] = p.id end
         if p.downlink then
             local n = p.downlink.count or 1
             local raw = {}
@@ -236,6 +237,9 @@ end
 function _M.get(pid)
     local p = by_point[pid]
     if not p then return nil, _M.ERR_NOT_FOUND, 0 end
+    if p.constant ~= nil then return p.constant, 0, 0 end
+    -- 脉冲命令没有持续状态。避免将共享的开关机寄存器同时上报成启、停命令。
+    if p.trigger_value ~= nil then return 0, 0, 0 end
 
     if p.from then
         return eval_derived(p)
