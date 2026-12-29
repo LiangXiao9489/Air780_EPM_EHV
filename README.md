@@ -76,7 +76,7 @@ Air780_EPM_EHV/
 │   ├── pt8_acrel.lua              8 号 EPM：安科瑞电表（电能 × PT × CT 动态变比换算）
 │   ├── pt9_huanyu.lua             9 号 EPM：环宇电气数显表（电能 × 0.01，功率按 PT × CT 动态换算，MQTT 与上位机同单位）
 │   ├── pt10_HBZ_heat_meter.lua    10 号 EPM：湖北庄新款热表
-│   └── pt11_180gmc_heat_pump.lua  11 号 EPM：大连 180GMC 热泵
+│   └── pt11_180gmc.lua            11 号 EPM：大连 180GMC 热泵
 │
 ├── strategies/
 │   ├── pos_neg.lua                正负幅值拆分策略（forward/backward，可逆）
