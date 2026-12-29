@@ -22,7 +22,7 @@ local function check(name, cond, detail)
     end
 end
 
--- 旧表 2 的 20 个点位：tag, 下行地址, 类型, 字数, 功能码, 上行 reg_type, 上行 addr
+-- 前 20 个点位保持原顺序：tag, 下行地址, 类型, 字数, 功能码, 上行 reg_type, 上行 addr
 local GOLDEN = {
     { "unit_state",         768,  "u16",  1, 4, 4, 0 },
     { "cool_set_temp",      6401, "i16",  1, 3, 3, 1 },
@@ -44,14 +44,16 @@ local GOLDEN = {
     { "ambient_temp_up",    nil,  "i16",  1, nil, 4, 1 },
     { "outlet_temp_up",     nil,  "i16",  1, nil, 4, 3 },
     { "return_temp_up",     nil,  "i16",  1, nil, 4, 5 },
+    { "comp1_current",      1079, "u16",  1, 4, 4, 9 },
+    { "comp2_current",      1111, "u16",  1, 4, 4, 10 },
 }
 
 local raw = require "pt2_heat_pump"
 local model, err = schema.load(raw, { strategies = require("strategy_registry") })
 check("schema.load 通过", model ~= nil, err)
-check("点位总数 = 20", model and #model.points == 20, model and #model.points)
-check("下行点数 = 15", model and #model.downlinks == 15, model and #model.downlinks)
-check("15 个数据视图 + 5 个占位字", model and #model.views == 20, model and #model.views)
+check("点位总数 = 22", model and #model.points == #GOLDEN, model and #model.points)
+check("下行点数 = 17", model and #model.downlinks == 17, model and #model.downlinks)
+check("17 个数据视图 + 5 个占位字", model and #model.views == 22, model and #model.views)
 
 local order_ok, cfg_ok = true, true
 for i, g in ipairs(GOLDEN) do
@@ -80,7 +82,7 @@ for i, g in ipairs(GOLDEN) do
         end
     end
 end
-check("点位顺序与旧表一致", order_ok)
+check("点位顺序与预期一致", order_ok)
 check("下行 + 上行配置全部一致", cfg_ok)
 
 -- ---------- 装配 ----------
@@ -88,14 +90,19 @@ local ok, e2 = rt.init(raw, { meter_index = 1, up_slave_addr = 1, clock = os.tim
 check("runtime 装配成功", ok == true, e2)
 
 local blocks = collector.blocks(model)
--- FC04×6（6 块） + FC03 6400~6402(1 块) + 6433(1 块) + FC02×2（2 块） = 10 块
-check("轮询块数 = 10（跳过只写命令）", #blocks == 10, #blocks)
+-- FC04×8 + FC03×2 + FC02×2，两路电流各读一字。
+check("轮询块数 = 12（跳过只写命令）", #blocks == 12, #blocks)
 local sum, has_fc5 = 0, false
+local currents = { [1079] = 123, [1111] = 456 }
 for _, b in ipairs(blocks) do
     sum = sum + b.qty
     if b.fc == 5 then has_fc5 = true end
+    if b.fc == 4 and currents[b.start] then
+        check("电流单字轮询 " .. b.start, b.dev == 1 and b.qty == 1)
+        collector.on_response(b, { currents[b.start] }, 0)
+    end
 end
-check("轮询寄存器总数 = 12", sum == 12, sum)
+check("轮询寄存器总数 = 14", sum == 14, sum)
 check("只写命令点不参与轮询", has_fc5 == false)
 
 -- ---------- 采集 ----------
@@ -132,6 +139,22 @@ w = rt.read(1, 3, 1605, 1)   -- 模块设置
 check("读 AO 1605 模块设置", w and w[1] == 0x0102, w and string.format("%04X", w[1]))
 
 local ds = require "data_src"
+local reported_currents = {}
+for _, row in ipairs(ds.point_values()) do reported_currents[row.tag] = row.values[1] end
+for i, addr in ipairs({1079, 1111}) do
+    local tag = "comp" .. i .. "_current"
+    local word = currents[addr]
+    local amps = word / 10
+    check(tag .. " 缓存保留原值", rt.get(tag) == word and rt.get_raw(tag)[1] == word)
+    local slot = ds.slot_of(1, tag)
+    check(tag .. " MQTT 上报与查询按 A 换算", slot and slot.errcode == 0
+          and math.abs(slot.data - amps) < 1e-6 and math.abs(reported_currents[tag] - amps) < 1e-6)
+    check(tag .. " MQTT 不可写", select(2, rt.mqtt_set(1, tag, 1)) == "readonly")
+end
+w = rt.read(1, 4, 9, 2)
+check("U2 连读两路电流保留 0.1 A 原值", w and w[1] == 123 and w[2] == 456)
+check("U2 电流只读", select(2, rt.write(1, 4, 9, {1, 2})) == 0x02)
+
 local function verify_temp(tag, addr, raw_word, expected)
     rt.store.write_down(tag, { raw_word & 0xFFFF }, 0)
     local words = rt.read(1, 4, addr, 2)
@@ -167,6 +190,9 @@ check("读只写命令点 DO 3202 -> 0x02", select(2, rt.read(1, 1, 3202, 1)) ==
 -- 一次读 6 个 AI 视图（0..8）
 w = rt.read(1, 4, 0, 9)
 check("AI 0~8 一次读 9 字", w ~= nil and #w == 9, w and #w)
+w = rt.read(1, 4, 0, 11)
+check("AI 0~10 连读包含累计运行时间和两路电流",
+      w and #w == 11 and w[9] == 1234 and w[10] == 123 and w[11] == 456)
 
 -- ---------- 写穿透：可写派生点（i16）----------
 local captured = {}
@@ -231,7 +257,9 @@ check("跨只读视图写入 -> 0x02", select(2, rt.write(1, 4, 0, { 0 })) == 0x
 
 -- ---------- 部分写 / 未映射 ----------
 captured = {}
-check("未映射 AI 9 -> 0x02", select(2, rt.read(1, 4, 9, 1)) == 0x02)
+check("3#、4# 压机电流均未映射", select(2, rt.read(1, 4, 11, 1)) == 0x02
+      and select(2, rt.read(1, 4, 12, 1)) == 0x02)
+check("新增报警未映射", select(2, rt.read(1, 2, 3202, 1)) == 0x02)
 check("未映射 DO 3203 -> 0x02", select(2, rt.read(1, 1, 3203, 1)) == 0x02)
 
 -- ---------- MQTT 写入（走同一管线）----------
@@ -253,6 +281,12 @@ check("meter_index=2 装配成功", ok2 == true)
 check("AI 基址偏移到 100", select(2, rt.read(1, 4, 100, 1)) ~= 0x02)
 check("原地址 0 不再映射", select(2, rt.read(1, 4, 0, 1)) == 0x02)
 check("AO 基址偏移到 1700", select(2, rt.read(1, 3, 1700, 2)) ~= 0x02)
+rt.store.write_down("comp1_current", { 0 }, 0)
+rt.store.write_down("comp2_current", { 40000 }, 0)
+w = rt.read(1, 4, 109, 2)
+check("第 2 台 AI 109、110 保留零值和无符号值", w and w[1] == 0 and w[2] == 40000)
+check("MQTT 零值和无符号值", ds.slot_of(1, "comp1_current").data == 0
+      and ds.slot_of(1, "comp2_current").data == 4000)
 
 print(string.format("\n===== %s: %d/%d =====", fail == 0 and "ALL PASS" or "HAS FAIL", pass, pass + fail))
 if fail > 0 then os.exit(1) end

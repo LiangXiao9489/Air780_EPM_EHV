@@ -1,11 +1,12 @@
 --[[
 @module  pt2_heat_pump
-@summary 2 号点表（新格式）：邦普热泵定频机，20 个点位
-@version 1.0
-@date    2026.12.11
+@summary 2 号点表（新格式）：邦普热泵定频机，22 个点位
+@version 1.1
+@date    2026.12.29
 
 下行（u1，对邦普控制器，9600 8N1）：
   FC04 输入寄存器：768(状态) 1203(出水温) 6195(环境温) 6197(回水温) 782(除霜压机数) 6178(运行时间)
+                   1079(1#压机电流) 1111(2#压机电流)
   FC03 保持寄存器：6400(模式) 6401(制冷设定) 6402(制热设定) 6433(模块设置)
   FC02 离散输入：  81(水流开关) 1168(通讯故障)
   FC05 线圈（只写命令）：0(启动) 1(停机) 8(复位)
@@ -14,13 +15,14 @@
   do(FC01) 基址 3200：0 启动 / 1 停机 / 2 复位（只写）
   di(FC02) 基址 3200：0 水流开关 / 1 通讯故障
   ai(FC04) 基址 0   ：0 状态字 / 1 环境温 i16 / 3 出水温 i16 / 5 回水温 i16 / 7 除霜压机数 / 8 运行时间
+                      9、10 分别为 1#、2# 压机电流（u16，0.1 A）
   ao(FC03) 基址 1600：0 制冷设定 i16 / 2 制热设定 i16 / 4 模式 / 5 模块设置
 
 温度改为单字后保留原起始地址，原第二字只读补零，兼容现场连续读。
 ]]
 return {
     meta = {
-        protocol_version = "EPM_heat_pump_3.0.0",
+        protocol_version = "EPM_heat_pump_3.1.0",
         slave_dev        = { 1 },
         up_dev_id        = 1,                 -- MQTT 报文 d 的 key（与下行从机地址解耦）
         up_base          = { ["do"] = 3200, ["di"] = 3200, ["ai"] = 0, ["ao"] = 1600 },
@@ -104,5 +106,13 @@ return {
           views = { { reg_type = 4, addr = 3, type = "i16", dir = "r" } } },
         { id = "return_temp_up", from = "return_temp",
           views = { { reg_type = 4, addr = 5, type = "i16", dir = "r" } } },
+
+        -- 压机电流：缓存和 U2 保留 0.1 A 原值，仅 MQTT 换算为 A。
+        { id = "comp1_current", label = "1#压机电流", mqtt_unit = "A", mqtt_conv = { k = 0.1 },
+          downlink = { dev = 1, fc = 4, addr = 1079, type = "u16", rw = "r" },
+          views = { { reg_type = 4, addr = 9, type = "u16", dir = "r" } } },
+        { id = "comp2_current", label = "2#压机电流", mqtt_unit = "A", mqtt_conv = { k = 0.1 },
+          downlink = { dev = 1, fc = 4, addr = 1111, type = "u16", rw = "r" },
+          views = { { reg_type = 4, addr = 10, type = "u16", dir = "r" } } },
     },
 }
