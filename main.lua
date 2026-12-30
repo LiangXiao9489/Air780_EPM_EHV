@@ -9,7 +9,7 @@
 require "sys" 
 
 PROJECT = "Project"
-VERSION = "1.261229.2"
+VERSION = "1.261230.1"
 
 pm.ioVol(pm.IOVOL_ALL_GPIO, 3300)
 
@@ -36,68 +36,34 @@ else
     -- 2. 配置：默认值按板型裁剪，require 即加载/落盘
     local cfg = require "config"
 
-    -- 3. 数据层：编号全局唯一且与板型绑定
-    --    1 号 = EHV 专用（本机 3DI/1DO + 变频器）；2~99 = EPM 专用（modbus 转 modbus）
-    --    号段允许不连续：新增点表只需在 pt_index.lua 里加一行（必须字面量 require）
-    --    约定：点表编号无效只关闭「业务」（485/采集/从站/上报），
-    --          绝不能顺带把网络/MQTT/OTA 关掉，否则现场无法远程恢复
-    local pt, rt_v2, data_ok, data_reason
-    local cfg_pt_id = tonumber(cfg.get("point_table_id"))
-    local table_no  = cfg_pt_id
+    -- 网络和 OTA 不依赖现场点表。捕获 require、组合、模型和硬件初始化异常。
+    require "ext_wdt"
+    require "net_led"
+    require "reset_btn"
 
-    if board.is_epm then
-        if cfg_pt_id == 9999 then
-            -- 出厂未配置哨兵值：不加载任何点表，进入保活模式（仅网络/MQTT/OTA 在跑），
-            -- 等待远程 /s2 下发 point_table_id 后重启恢复。绝不能因此关掉网络，否则变砖。
-            data_ok = false
-            data_reason = "出厂未配置点表（哨兵值 9999），已跳过 485 业务，等待远程下发 point_table_id 后重启恢复"
+    local rt_v2
+    local function start_data()
+        local table_no = board.is_ehv and 1 or tonumber(cfg.get("point_table_id"))
+        local pt, reason
+        if board.is_epm and table_no == 9999 then return false, "尚未配置点表" end
+        local index = require "pt_index"
+        if board.is_ehv then
+            local vfd = tonumber(cfg.get("vfd_table_id"))
+            log.info("main", "EHV 变频器", tostring(vfd))
+            pt, reason = index.pump(vfd)
         else
-            local pt_index = require "pt_index"
-            pt = pt_index.load(cfg_pt_id)
+            pt = index.load(table_no)
         end
-    else
-        -- EHV 只认 1 号点表（本机 3DI/1DO + 变频器），其它编号一律不加载
-        table_no = 1
-        pt = require "pt1_ehv_pump"
-    end
+        if not pt then return false, reason or ("无效点表 " .. tostring(table_no)) end
 
-    if not pt then
-        -- 9999 分支已设置过 data_reason，这里只处理「未注册的其它编号」
-        if data_reason == nil then
-            data_ok = false
-            data_reason = "点表编号未注册（EPM 已注册 2~11；9999 表示出厂未配置）"
-        end
-    else
         rt_v2 = require "runtime_v2"
         local ok, err = rt_v2.init(pt, {
             meter_index   = cfg.get("meter_index"),
             up_slave_addr = cfg.get("up_slave_addr"),
             clock         = os.time,
         })
-        data_ok = ok
-        if not ok then
-            data_reason = "runtime_v2 初始化失败：" .. tostring(err)
-        end
-    end
+        if not ok then return false, err end
 
-    if data_ok then
-        log.error("main", "数据层就绪",
-                  "板型=" .. board.name, "点表编号=" .. tostring(table_no))
-    else
-        -- 注意：这里必须继续往下执行，网络/MQTT/OTA 不能因为点表错误而停掉
-        log.error("main", "数据层未启动，业务已跳过（485/采集/从站/上报）",
-                  "点表编号=" .. tostring(table_no),
-                  "原因=" .. tostring(data_reason),
-                  "网络+MQTT+OTA 仍会启动，可通过 /s2 改 point_table_id 后重启恢复")
-    end
-
-    -- 4. 设备支撑（无论数据层是否就绪都要运行）
-    require "ext_wdt"
-    require "net_led"
-    require "reset_btn"
-
-    -- 5. 传输层与采集链路：仅数据层就绪才启动
-    if data_ok then
         local hardware = require "hardware"
 
         -- 点表可声明运行期端口覆盖（如电表点表把 u1 改成 8N1），必须在 init 之前
@@ -105,7 +71,8 @@ else
             hardware.set_port_override(pt.meta.port_override)
         end
 
-        hardware.init()
+        local local_only = board.is_ehv and #rt_v2.poll_blocks() == 0
+        hardware.init(local_only)
 
         -- 6. 采集链路与下行写入（板型相关）
         -- 485 写穿透：EPM 的 u1 接仪表/电表/热表，EHV 的 u1 接变频器，组帧逻辑完全一致
@@ -206,7 +173,7 @@ else
             end)
 
             require "sampler"
-            require "master"
+            if not local_only then require "master" end
         end
 
         -- 7. 从站应答（两板共用，走 u2）
@@ -218,6 +185,15 @@ else
                   "本地块=" .. #rt_v2.local_blocks(),
                   "点位=" .. #rt_v2.model.points,
                   "采集+从站已接入")
+        return true
+    end
+
+    local called, ready, why = pcall(start_data)
+    if not called or not ready then
+        if type(rt_v2) == "table" then rt_v2.ready = false end
+        log.error("main", "数据业务不可用，继续启动 MQTT/OTA", tostring(called and why or ready))
+    elseif board.is_ehv then
+        cfg.active_vfd_table_id = tonumber(cfg.get("vfd_table_id"))
     end
 
     -- 8. 网络与 MQTT 链路：与数据层解耦，必须无条件启动

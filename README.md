@@ -11,8 +11,8 @@ LuatOS 工程：EPM（D700Tm / Air780EPM）与 EHV（SW1004V-10 / Air780EHV）**
 | --- | --- | --- |
 | 模组 | Air780EPM | Air780EHV |
 | 底板 | D700Tm 系列（3 路 RS485） | SW1004V-10 系列（2 路 RS485 + 4DI + 4DO） |
-| 角色 | **协议转换网关** — 主站轮询 485 从机 + 从站应答上位机 | **本地 IO + 协议转换网关** — 3DI/1DO 本机采集 + u1 轮询 CM530H 变频器，u2 应答上位机 |
-| 工程 / 版本 | `PROJECT = "Project"`、`VERSION = "1.261229.2"`（main.lua） | 同左（共用一套固件） |
+| 角色 | **协议转换网关** — 主站轮询 485 从机 + 从站应答上位机 | **本地 IO + 协议转换网关** — 3DI/1DO 本机采集 + 按需轮询 U1 变频器，u2 应答上位机 |
+| 工程 / 版本 | `PROJECT = "Project"`、`VERSION = "1.261230.1"`（main.lua） | 同左（共用一套固件） |
 | 构建 | LuatIDE 下载 EPM 固件到 EPM 板、下载 EHV 固件到 EHV 板；**打包脚本相同**，靠 `rtos.bsp()` 在运行时识别 |
 
 ### 为什么二合一
@@ -66,18 +66,20 @@ Air780_EPM_EHV/
 │   └── sampler.lua                本地采样 task，周期 local_sample_ms（默认 500ms）
 │
 ├── pt/                            点表（每张表一个文件，文件名全局唯一）
-│   ├── pt_index.lua               编号 → 模块注册表（2~11，必须字面量 require，保证打包工具能静态分析）
-│   ├── pt1_ehv_pump.lua           1 号 EHV：循环泵 = 3DI + 1DO（本机 GPIO）+ CM530H 变频器 2 点（u1）
+│   ├── pt_index.lua               EPM / EHV 独立注册（必须字面量 require，保证打包工具能静态分析）
+│   ├── pt1_ehv_pump.lua           1 号 EHV 循环泵的 3DI、1DO 和频率视图模板
 │   ├── pt2_heat_pump.lua          2 号 EPM：邦普热泵（17 源点 + 5 派生点）
 │   ├── pt3_xian_meter.lua         3 号 EPM：西安电表（3 地址 / 5 寄存器，4 个上行 f32）
 │   ├── pt4_heat_meter.lua         4 号 EPM：热表（6 点 / 12 寄存器 / 4 地址块）
 │   ├── pt5_dtsu6606.lua           5 号 EPM：德力西电表（3 地址 / 5 寄存器，2400/8N1）
 │   ├── pt6_temp_sensor.lua        6 号 EPM：温度传感器（从站 0x11）
-│   ├── pt7_cm530h.lua             7 号 EPM：日业 CM530H 变频器（纯变频器场景，无 DI/DO）
+│   ├── pt7_cm530h.lua             7 号 EHV 子表，日业 CM530H 频率反馈和给定
 │   ├── pt8_acrel.lua              8 号 EPM：安科瑞电表（电能 × PT × CT 动态变比换算）
 │   ├── pt9_huanyu.lua             9 号 EPM：环宇电气数显表（电能 × 0.01，功率按 PT × CT 动态换算，MQTT 与上位机同单位）
 │   ├── pt10_HBZ_heat_meter.lua    10 号 EPM：湖北庄新款热表
-│   └── pt11_180gmc.lua            11 号 EPM：大连 180GMC 热泵
+│   ├── pt11_180gmc.lua            11 号 EPM：大连 180GMC 热泵
+│   ├── pt12_abb.lua               12 号 EHV 子表，ABB 只读频率反馈
+│   └── pt_compose.lua             EHV 启动时组合点表
 │
 ├── strategies/
 │   ├── gmc.lua                    180GMC 热泵策略：状态字合成、模式映射、设定值 ×10/÷10、水流位提取
@@ -130,7 +132,7 @@ Air780_EPM_EHV/
 | LED | GPIO27 | GPIO27 |
 | 外部 WDT | GPIO28 | GPIO28 |
 | AD 参考 | ADC0（0~90V，scale=273300/3300） | ADC2（0~36V，scale=103300/3300） |
-| **485 u1** | **启用**（从机问答口）：EN=GPIO25，9600/8N1，clear_rx_on_send=true，有 uart_lock | **启用**（下行问答口）：EN=GPIO23，由 1 号点表绑定 9600/**8N2**，clear_rx_on_send=true，有 uart_lock |
+| **485 u1** | **启用**（从机问答口）：EN=GPIO25，9600/8N1，clear_rx_on_send=true，有 uart_lock | **启用**（下行问答口）：EN=GPIO23，由 按变频器子表绑定，0 禁用 U1，clear_rx_on_send=true，有 uart_lock |
 | **485 u2** | **启用**（从站口）：无 EN（硬件自动翻转），8N1，silent_timeout=true | **启用**（从站口）：EN=GPIO25，8N1，silent_timeout=true |
 | 485 u3 | 禁用（硬件有但不用） | 无 |
 | DI | 无 | GPIO36 / 37 / 38 / 16（DI1~DI4） |
@@ -138,13 +140,13 @@ Air780_EPM_EHV/
 
 ### 3.2 运行时差异（由 profile 自动决定，EPM 再按 point_table_id 细分）
 
-| 项目 | EPM（point_table_id=2~11，或 9999） | EHV（固定 1 号） |
+| 项目 | EPM（2～6、8～11、9999） | EHV（固定 1 号） |
 | --- | --- | --- |
-| 下行设备 | 按点表 `downlink.dev`（多数为 1；8 号表现场为 59；6 号表固定 17） | 变频器 CM530H，从站地址 1（固定，不随 meter_index 变） |
+| 下行设备 | 按点表 `downlink.dev`（多数为 1；8 号表现场为 59；6 号表固定 17） | 可选日业或 ABB，U1 站号 1，与台号无关 |
 | Modbus 从站地址 | 由 `/site_cfg.json` 的 `up_slave_addr` 决定（默认 1） | 由 `up_slave_addr` 决定（默认 240） |
-| 采数据源 | master.lua 轮询 u1 | sampler.lua 本机 GPIO + master.lua 轮询 u1（两条链路并存） |
+| 采数据源 | master.lua 轮询 u1 | sampler.lua 本机 GPIO，按需启动 master.lua |
 | store writer | write_through | 双路：`local_gpio` → do.set；`modbus_rtu` → u1 写穿透 |
-| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4/6/8/9/10 号 9600/8N1，5 号 2400/8N1，7 号 9600/**8N2**，11 号 **19200**/8N1 | 1 号点表绑定 9600/**8N2** |
+| u1 串口 | profile 默认 9600/8N1；点表覆盖：2/3/4/6/8/9/10 号 9600/8N1，5 号 2400/8N1，11 号 **19200**/8N1 | 按变频器子表绑定，0 禁用 U1 |
 | report 数据源 | master 轮询填充 | sampler + master 共同填充（同一片点位模型） |
 | MQTT 设备 id | `up_dev_id`（缺省 1）→ key="1" | `up_dev_id = 1` → key="1"（与从站地址 240 解耦） |
 | 本地 IO | 无 | 4DI + 4DO（实际用 3DI + 1DO，模拟 1 台循环泵） |
@@ -168,6 +170,28 @@ Air780_EPM_EHV/
 3. 换表后必须再下发 `sys_action=reboot` 才生效（`point_table_id` 是重启生效参数）。
 4. 从老固件 OTA 升级上来的设备：若 `/gateway_cfg.json` 里残留了与当前 profile 默认不同的串口键（典型是旧版 `u1_stopbits=2`），该键会压制点表值，表现为"换表后串口没变"。执行一次规则 2 的「改成别的再改回」即可清掉，不必恢复出厂。
 
+### 3.2.2 EHV 循环泵的变频器选择和远程升级
+
+EHV 的 `point_table_id=1` 始终只读。使用服务器 A 的 `/s2/${SN}` 读写 `vfd_table_id`。启动时只组装一张表，3DI 和 1DO 保留在同一 MQTT 设备和 U2 从站下。
+
+| vfd_table_id | U1 | 第一台泵的 U2 频率点 | MQTT 频率点（单位 0.01 Hz） |
+| --- | --- | --- | --- |
+| 0 | 不初始化、不轮询 | 无 | 无 |
+| 7（旧设备及出厂默认） | 日业 CM530H，9600 8N2 | 33201 反馈，40001 给定可回读 | `freq_fb`、`freq_sp` |
+| 12 | ABB，暂定 9600 8N1 | 仅 33201 反馈 | 仅 `freq_fb` |
+
+- ABB 型号待确认。现场请求 `01 03 00 69 00 01 54 16`，响应 `01 03 02 4E 20 8C 3C`。按无符号 16 位读取，20000 ÷ 400 = 50.00 Hz，MQTT 上报 5000。比例仅有这一组现场记录，建议再用另一频率比对。0 和 12 均未注册给定，访问 40001 返回 0x02，MQTT 写入找不到该点。
+- 原站点文件没有变频器编号时沿用日业并保留现场串口。切换到 7 或 12 时，型号和整组 U1 参数一起保存到带备份的 `/site_cfg.json`。换表后可手改 U1，同包显式 U1 参数优先。重复选择同一型号不重绑。切换至 0 时保留串口记录。换表不改 U2。恢复出厂重置至 7，保留从站地址和台号。
+- 写入只保存，需另行重启。读回 `active_vfd_table_id` 查看正在运行的型号。-1 表示数据业务未启动。无效子表、组合或硬件初始化异常时，记录错误并继续启动运维链路。OTA 忙时拒绝换表及重启，等待升级完成后重新读取配置。
+- 新增型号时按 PT12 定义静态子表，在 `pt_index.lua` 的 vfd 白名单加入字面量 require，并在 specialMQTTX 执行 `python sync_points.py --only 编号 --apply`。只读反馈通过 `hz_per_count` 定义每计数的 Hz。给定可选，当前写入仅支持 0.01 Hz 单位，其他比例需补充反向换算及测试。
+
+**现场首台验证**
+
+1. 记录原版本、站号、台号及 U1/U2 设置，保留对应板型的已验证升级包。先确认没有在用 PT7 的 EPM，此类设备升级后仅保活。打包时核对 EHV 目标及 `pt_index`、`pt_compose`、`pt1_ehv_pump`、`pt7_cm530h`、`pt12_abb` 均已包含。
+2. 选一台允许停机的设备。重启会重新初始化 DO，旧 EHV 首次升级默认运行日业。待心跳及网关全量参数返回，核对固件版本、运行型号和串口。先不要下发控制命令。
+3. ABB 现场选择 12，确认实际串口后保存，核对待重启标志。重启后确认 `active_vfd_table_id=12`、上行站号和台号不变。通过 U1 抓包、U2 和 MQTT 三处比对频率。确认 A 通道还能读回参数后再安排后续设备。旧固件固定使用日业，回退前须考虑现场型号。
+4. 离线回归用 `lua tests/test_ehv_boot.lua`。该测试用模拟外设和文件系统执行启动、换表、报文回放、故障及 OTA 分发，不验证实际网络、供电、Flash 或打包产物。
+
 ---
 
 ## 4. Modbus 约定
@@ -175,9 +199,9 @@ Air780_EPM_EHV/
 ### 4.1 两板共用的 Modbus RTU 参数
 
 - 从站应答 **统一走 u2**（EPM 从站口 / EHV 从站口）；
-- 主站轮询 **两板都走 u1**：EPM 接仪表/电表/热表，EHV 接变频器；
-- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4/6/8/9/10 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1，7 号日业变频器绑定 9600/8/**N/2**，11 号 180GMC 绑定 **19200**/8/N/1；
-- EHV u2 默认 9600/8/N/1；u1 由 1 号点表绑定 9600/8/**N/2**（CM530H 手册 F8-01 出厂值）；
+- 主站轮询 **两板都走 u1**：EPM 接仪表/电表/热表，EHV 可选变频器；
+- EPM u1 / u2 默认均为 9600/8/N/1；2/3/4/6/8/9/10 号点表绑定 9600/8/N/1，5 号德力西绑定 2400/8/N/1，11 号 180GMC 绑定 **19200**/8/N/1；
+- EHV u2 默认 9600/8/N/1；U1 由 vfd_table_id 选择，详见 3.2.2；
 - 串口参数可通过 `/s2/${SN}` 修改（`uX_*`），落盘、重启生效；**换点表编号时 u1 会被新点表整组覆写**（见 3.2.1），手改值不跨表保留。
 
 ### 4.2 点表 schema（新模型）
@@ -216,20 +240,21 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 
 | point_table_id | 点表 | meta.protocol_version | 说明 |
 | --- | --- | --- | --- |
-| 1 | 循环泵点表（EHV 专用） | `EHV_circulating_pump_2.0.0` | 3DI + 1DO（本机 GPIO）+ CM530H 变频器 2 点（u1 轮询/写），上位机视为一台设备 |
+| 1 | 循环泵点表（EHV 专用） | `EHV_circulating_pump_3.0.0` | 3DI + 1DO，可选变频器子表，上位机视为一台设备 |
 | 2 | 热泵点表 | `EPM_heat_pump_3.1.0` | 邦普热泵 17 源点 + 5 个上行 Int16 派生点，四段分区 |
 | 3 | 西安电表点表 | `EPM_meter_3.2.0` | FC03 只读，仅 3 个下行地址（0x07/0x1D/0x1F），上行 4 点 f32；电能原值透传，功率按策略 ×0.1 |
 | 4 | 热表点表 | `EPM_heat_meter_2.1.0` | FC03 只读，6 点 / 12 寄存器 / 4 个地址块；上行 6 点中 4 点原值透传，累计热量/累计流量按协议 u32 → f32 输出 |
 | 5 | 德力西电表点表 | `EPM_dtsu6606csp_2.0.0` | DTSU6606csp 导轨电表（FC03 只读，2400/8N1，3 个下行地址，上行 4 点含 2 个派生点） |
 | 6 | 温度传感器点表 | `EPM_temp_sensor_1.0.0` | FC03 读 0x04D9，从站地址固定 0x11，`(raw-400)/10` |
-| 7 | 日业变频器点表 | `EPM_cm530h_1.0.0` | 9600/**8N2**，读运行频率 0x1002，只写通讯设定 0x9000（纯变频器场景，无 DI/DO） |
+| 7 | EHV 日业子表 | `CM530H_2.0.0` | 0x1002 反馈，0x9000 给定可读写 |
 | 8 | 安科瑞 DTSD1352/KC | `EPM_acrel_2.1.0` | FC03 读 0x0000 电能、0x0037/0x0038 变比及功率等，上行 46401 按 `×0.01×PT×CT` 动态换算 |
 | 9 | 环宇电气电表点表 | `EPM_huanyu_1.2.0` | FC03 从 0 开始读 43 字，MQTT 48 点，U2 保留 4 点 |
 | 10 | 湖北庄新款热表 | `EPM_hubeizhuang_heat_meter_1.0.0` | M63 选 MODBUS-RTU ONLY，M46 地址 1，M62 9600 8N1。FC03 读 CDAB 浮点数，净累计热量 REG119、净累计流量 REG113，北向同 4 号表 |
 | 11 | 大连 FS-L-R-180GMC 热泵 | `EPM_180gmc_heat_pump_1.0.0` | 19200 8N1，站号 1，三组 FC03 轮询，上行沿用 2 号布局 |
+| 12 | EHV ABB 子表 | `ABB_1.0.0` | 0x0069 只读反馈 |
 | 9999 | 未配置 | — | 出厂哨兵值：不加载任何点表，只跑网络/MQTT/OTA，等待远程下发编号 |
 
-出厂默认 `point_table_id = 9999`（未配置）；**已注册有效值 2~11**（参数校验允许 2~99，未注册编号进入保活模式），修改后需重启生效。1 号归 EHV 专用（本机 3DI/1DO + 变频器），EPM 不可选。该参数存放在 `/site_cfg.json`（站点身份）；**换编号时会整组覆写 u1 串口参数**（见 3.2.1）。`meta.protocol_version` 仅作说明，代码不读取、不上报。EHV 只有一套点表，无此参数。
+EPM 出厂 `point_table_id=9999`，仅接受已注册的 2～6、8～11 和 9999。EHV 固定为 1，子表见 3.2.2。非法写入拒绝保存。
 
 ### 4.2.1 点位字段与地址计算
 
@@ -265,7 +290,8 @@ EPM 可能接不同型号的从机，点表按型号硬编码多份，由参数 
 
 | 参数 | 范围 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `point_table_id` | 2~99（已注册 2~11）/ 9999 | 9999（仅 EPM） | 选哪套点表；未注册编号进入保活模式；EHV 固定 1 号、只读 |
+| `point_table_id` | 2～6、8～11、9999 | 9999（EPM） | EHV 固定 1，只读 |
+| `vfd_table_id` | 0、7、12 | 7（EHV） | 换表重启后生效 |
 | `up_slave_addr` | 1~247 | EPM 1 / EHV 240 | 上位机对本网关的从站地址 |
 | `project_id` | 1~64 位英文字母、数字、短横线或下划线 | `needSetProjectId` | B 公司项目，重启生效 |
 | `meter_index` | 1~32 | 1 | 第几台表，每台 +100 寄存器 |
@@ -694,6 +720,7 @@ write_through_en
 
 # 站点身份（存 /site_cfg.json）
 project_id           (requires_reboot, EPM / EHV)
+vfd_table_id         (requires_reboot, 仅 EHV，0/7/12)
 point_table_id       (requires_reboot, 仅 EPM；EHV 只读固定 1)
 up_slave_addr        (requires_reboot, EPM / EHV)
 meter_index          (requires_reboot, EPM / EHV)
@@ -721,7 +748,7 @@ local_sample_ms      (requires_reboot)
 
 ### 6.3 只读状态（call 时额外返回，set 时回 readonly）
 
-`model`（`Air780EPM` / `SW1004V-10`）、`fw`（`VERSION`）、`sn`、`imei`、`iccid`、`csq`、`ip`、`uptime_s`、`sys_need_reboot`、`sys_last_error`；EHV 额外以只读方式返回 `point_table_id="1"`。
+`model`（`Air780EPM` / `SW1004V-10`）、`fw`（`VERSION`）、`sn`、`imei`、`iccid`、`csq`、`ip`、`uptime_s`、`sys_need_reboot`、`sys_last_error`；EHV 额外以只读方式返回 `point_table_id="1"` 和 `active_vfd_table_id`。
 
 ### 6.4 动作（sys_action）
 
@@ -817,7 +844,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | 文件 | 内容 | 恢复出厂 |
 | --- | --- | --- |
 | `/gateway_cfg.json` | 业务参数（串口、上报、MQTT 等） | 删除 |
-| `/site_cfg.json` | 站点身份（`project_id` / `point_table_id` / `up_slave_addr` / `meter_index`） | **保留文件**；项目重置为 `needSetProjectId`，EPM 的 `point_table_id` 重置为 9999，`up_slave_addr` / `meter_index` 保留；另有 `.bak` 备份，写坏时可回退 |
+| `/site_cfg.json` | 站点身份（`project_id` / `point_table_id` / `up_slave_addr` / `meter_index`） | **保留文件**；项目重置为 `needSetProjectId`，EHV 的 `vfd_table_id` 重置为 7，EPM 的 `point_table_id` 重置为 9999，`up_slave_addr` / `meter_index` 保留；另有 `.bak` 备份，写坏时可回退 |
 
 恢复出厂时除删除配置文件外，还会在重启前向 `/d3/${SN}` 发一条空 payload + retain=1 的消息，清除 broker 上保留的在线心跳（设备离线时发不出去，需平台按 `ts` 老化处理）。
 
@@ -842,7 +869,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 | u2_reply_delay_ms | 0（从站应答延时，0 = 立即回包，实时生效） |
 | modbus_trace_enable / minutes / port | 0 / 10 / both（仅 RAM，重启恢复） |
 | project_id | `needSetProjectId`（未配置时只启动 A 链路） |
-| point_table_id | 9999（仅 EPM，出厂未配置哨兵值；2=热泵 3=西安电表 4=热表 5=德力西 6=温度传感器 7=日业变频器 8=安科瑞电表 9=环宇电气电表 10=湖北庄新款热表 11=大连180GMC热泵） |
+| point_table_id | 9999（仅 EPM，出厂未配置哨兵值；2=热泵 3=西安电表 4=热表 5=德力西 6=温度传感器 8=安科瑞电表 9=环宇电气电表 10=湖北庄新款热表 11=大连180GMC热泵） |
 | up_slave_addr | EPM 1 / EHV 240 |
 | meter_index | 1（EPM / EHV） |
 | write_through_en / mqtt_do_en | true |
@@ -850,7 +877,7 @@ set 时可带 `"sys_action": "reboot"` 或 `"sys_action": "factoryReset"`：
 
 ### 复位后生效的参数
 
-串口波特率/数据位/停止位/校验位、`local_sample_ms`、`project_id`，以及 EPM 的 `point_table_id` 和两板的 `up_slave_addr` / `meter_index`，修改后需重启才生效（`sys_need_reboot="1"`）。
+串口波特率/数据位/停止位/校验位、`local_sample_ms`、`project_id`，以及 EHV 的 `vfd_table_id`、EPM 的 `point_table_id` 和两板的 `up_slave_addr` / `meter_index`，修改后需重启才生效（`sys_need_reboot="1"`）。
 上报周期、变化检测周期、上报开关、从站应答延时 `u2_reply_delay_ms`、`modbus_trace_*` **不需要重启**（每轮循环或每笔应答实时重读参数）。
 
 ---

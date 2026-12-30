@@ -173,10 +173,10 @@ end
 -- ============================================================
 local port_overrides = {}
 
-local function build_ports()
+local function build_ports(skip_u1)
     local names = {}
     for name, p in pairs(profile.ports) do
-        if p.enabled then
+        if p.enabled and not (skip_u1 and name == "u1") then
             names[#names + 1] = name
         end
     end
@@ -273,11 +273,11 @@ local u2_wait_response = make_wait("u2")
 -- ============================================================
 local _M = {}
 
-function _M.init()
+function _M.init(skip_u1)
     if inited then
         return true
     end
-    build_ports()
+    build_ports(skip_u1)
     for _, name in ipairs(port_names) do
         port_init(ports[name])
     end
@@ -294,7 +294,7 @@ _M.u2_wait_response = u2_wait_response
 
 -- 点表运行期端口覆盖（不落盘）：在 init() 之前调用
 -- 例：set_port_override({ u1 = { stopbits = 1 } }) —— 只覆盖指定字段
--- 优先级：override > config 文件 > profile 默认；传 nil 清空
+-- 优先级：config 文件 > override > profile 默认；传 nil 清空
 function _M.set_port_override(tbl)
     port_overrides = tbl or {}
 end

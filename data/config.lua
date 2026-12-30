@@ -9,7 +9,7 @@
 文件分成两个（v3.0 起）：
   /gateway_cfg.json  业务参数：上报周期、变化阈值、MQTT/串口参数等
                      恢复出厂（长按 7 秒）会删除本文件
-  /site_cfg.json     站点身份：project_id / point_table_id / up_slave_addr / meter_index
+  /site_cfg.json     站点身份：project_id / point_table_id / vfd_table_id / up_slave_addr / meter_index
                      恢复出厂不删除（否则多台网关会撞从站地址）
 
 优先级（仅串口参数涉及）：
@@ -105,6 +105,7 @@ if board.is_epm then
 elseif board.is_ehv then
     -- EHV：网关对上位机地址默认 240，可配（多台上游总线时用它区分网关）
     -- meter_index 供上行地址百位偏移使用，1~32 可通过 /s2 配置，修改后重启生效
+    SITE_DEFAULT.vfd_table_id = 7  -- 旧 EHV 不落盘、不重绑 U1，仍接日业
     SITE_DEFAULT.up_slave_addr = 240
     SITE_DEFAULT.meter_index   = 1
 end
@@ -162,6 +163,9 @@ local function load_site()
             t = backup
             using_backup = true
             log.warn("config", "站点配置从备份恢复")
+        elseif board.is_ehv and (t or backup) then
+            -- 站点文件损坏且备份不可用，避免误用 PT7。正常旧配置缺少该键仍默认 7。
+            t = {vfd_table_id = -1}
         end
     end
     if t then
@@ -229,7 +233,18 @@ end
 -- ============================================================
 
 -- 读参数：站点身份走 site 文件，其余走 gateway 文件；都缺失时用默认值
+-- EHV 首次换表时将 U1 和型号一起写入带备份的站点文件。
+-- 未换表的旧设备仍使用 gateway 文件中的手动串口配置。
+local VFD_KEYS = { u1_baudrate=true, u1_databits=true, u1_stopbits=true, u1_parity=true }
+local function vfd_port_key(key)
+    return board.is_ehv and VFD_KEYS[key] and type(scfg.vfd_u1) == "table" and scfg.vfd_u1[key] ~= nil
+end
+
 function _M.get(key)
+    if vfd_port_key(key) then return scfg.vfd_u1[key] end
+    -- 旧 EHV 首次读取也应显示日业实际使用的 8N2。
+    if board.is_ehv and key == "u1_stopbits" and cfg[key] == nil
+        and (scfg.vfd_table_id == nil or tonumber(scfg.vfd_table_id) == 7) then return 2 end
     if SITE_KEYS[key] then
         local v = scfg[key]
         if v == nil then return SITE_DEFAULT[key] end
@@ -245,6 +260,7 @@ end
 
 -- 该参数是否被显式设置过（文件里存在）
 function _M.has(key)
+    if vfd_port_key(key) then return true end
     if SITE_KEYS[key] then
         return scfg[key] ~= nil
     end
@@ -295,6 +311,12 @@ end
 
 -- 写参数：站点身份需读回确认
 function _M.set(key, val)
+    if vfd_port_key(key) then
+        local port = {}
+        for k, v in pairs(scfg.vfd_u1) do port[k] = v end
+        port[key] = val
+        return update_site({vfd_u1 = port})
+    end
     if SITE_KEYS[key] then
         if key == "project_id" and not _M.valid_project(val) then return false end
         return update_site({[key] = val})
@@ -302,6 +324,23 @@ function _M.set(key, val)
         cfg[key] = val
         save_to(CONFIG_PATH, cfg)
     end
+end
+
+-- 单次提交型号和完整串口参数，避免断电后新型号配旧串口。
+-- 纯 IO 不使用 U1，保留原参数。下次选择变频器会重新绑定。
+function _M.select_vfd(id, meta)
+    local changes = { vfd_table_id = id }
+    local bound = {}
+    if id ~= 0 then
+        local u1 = meta.port_override.u1
+        local port = {}
+        for key in pairs(VFD_KEYS) do
+            port[key] = u1[key:sub(4)]
+            bound[#bound+1] = key
+        end
+        changes.vfd_u1 = port
+    end
+    return update_site(changes), bound
 end
 
 -- 批量写业务参数：改内存后只落盘一次
@@ -372,6 +411,10 @@ function _M.factory_reset()
     log.warn("config", "恢复出厂设置！（保留站点从站地址与台号，点表重置为未配置）")
     local reset = {project_id = UNSET_PROJECT}
     if SITE_KEYS.point_table_id then reset.point_table_id = UNCONFIGURED_TABLE_ID end
+    if board.is_ehv then
+        reset.vfd_table_id = SITE_DEFAULT.vfd_table_id
+        reset.vfd_u1 = {} -- 清除换表绑定和手动参数，启动时用 PT7 默认值
+    end
     if not update_site(reset) then return false end
     cfg = {}
     os.remove(CONFIG_PATH)

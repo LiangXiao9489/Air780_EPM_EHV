@@ -33,7 +33,7 @@ local GOLDEN = {
     { "onoff_cmd",       1, "rw", 1, 0 },
 }
 
-local raw = require "pt1_ehv_pump"
+local raw = assert(require("pt_index").pump(7))
 local model, err = schema.load(raw, { strategies = require("strategy_registry") })
 check("schema.load 通过", model ~= nil, err)
 check("点位总数 = 6", model and #model.points == 6, model and #model.points)

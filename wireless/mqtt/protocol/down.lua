@@ -21,7 +21,7 @@ receiver.lua 在 "recv" 事件回调里拿到 topic 和 payload 后，
      具体落到"485 写穿透"还是"本机 DO"，由各板注册的 writer 决定
      （EPM = write_through，EHV = do_write），本文件完全不区分板型；
   2. call 的 ts 为空/缺省时返回该设备的全部点位（两板行为一致）；
-  3. /s2 的参数白名单由 cfg.lua 按板型裁剪（EHV 无 point_table_id，但有 u1_*）。
+  3. /s2 的参数白名单由 cfg.lua 按板型裁剪（EHV 的 point_table_id 只读，vfd_table_id 可选）。
 
 handler 回调签名：function(msg)  msg 是 decode 后的完整表
 ]]
@@ -254,9 +254,9 @@ local TOPIC_HANDLERS = {
                     if tostring(dev_id) ~= topics.SN then
                         log.warn("mqtt.down", "cfg topic 设备号不是本机", dev_id,
                                  "sn=" .. topics.SN)
-                    elseif ota.is_busy() and body.sys_action then
+                    elseif ota.is_busy() and (body.sys_action or body.vfd_table_id ~= nil or body.point_table_id ~= nil) then
                         -- OTA 升级中拦截 reboot/factoryReset，避免把升级打断
-                        log.warn("mqtt.down", "OTA 升级中，拦截 sys_action")
+                        log.warn("mqtt.down", "OTA 升级中，拦截重启、恢复出厂或换表")
                         sender.publish(topics.UP_CFG,
                             ack.build("setack", topics.SN, { fail = { "busy" } }, body.mid), 1)
                         cfg.set_last_error("ota_busy")

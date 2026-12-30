@@ -80,7 +80,7 @@ write_count = 0
 local changed = config.bind_port_params(pt5.meta)
 local s = snap()
 check("选 pt5 后 u1 波特率 = 2400", s.u1_b == 2400, s.u1_b)
-check("选 pt5 后 u1 其余三字段补齐默认", s.u1_d == 8 and s.u1_s == 1 and s.u1_p == "N",
+check("选 pt5 后 u1 按点表绑定数据位、停止位和校验位", s.u1_d == 8 and s.u1_s == 1 and s.u1_p == pt5.meta.port_override.u1.parity,
       tostring(s.u1_d) .. "/" .. tostring(s.u1_s) .. "/" .. tostring(s.u1_p))
 check("选 pt5 后 u1_baudrate 已显式落盘", config.has("u1_baudrate") == true)
 check("u2 不受点表影响（仍无显式 key）", config.has("u2_baudrate") == false and s.u2_b == 9600)
@@ -106,7 +106,7 @@ for _, k in ipairs(changed) do if k == "u1_baudrate" then has_back = true end en
 check("9600 回落被识别为变化", has_back)
 
 -- ===== 5. pt7：8N2 =====
-local pt7 = pt_index.load(7)
+local pt7 = pt_index.load_vfd(7)
 config.bind_port_params(pt7.meta)
 s = snap()
 check("换 pt7 后 u1 = 9600/8/2/N",

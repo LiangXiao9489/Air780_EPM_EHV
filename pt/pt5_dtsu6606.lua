@@ -30,7 +30,7 @@ return {
         up_dev_id        = 1,                 -- MQTT 报文 d 的 key（与下行从机地址解耦）
         up_base          = 6400,
         port_override    = {
-            u1 = { baudrate = 2400, databits = 8, stopbits = 1, parity = "N" },
+            u1 = { baudrate = 2400, databits = 8, stopbits = 1, parity = "E" },
         },
     },
 

@@ -88,7 +88,7 @@ check("set point_table_id=9999 成功（哨兵放行）", r and r.r and r.r.succ
 check("set point_table_id=9999 落盘", cfg_mem.point_table_id == 9999)
 
 -- 非法值：1（归 EHV）、100（越界）、0、负数、小数
-for _, v in ipairs({ 1, 100, 0, -1, 9998, 10000, 3.5 }) do
+for _, v in ipairs({ 1, 7, 12, 88, 99, 100, 0, -1, 9998, 10000, 3.5 }) do
     r = set_one("point_table_id", v)
     local rejected = r and r.r and r.r.fail and (function()
         for _, f in ipairs(r.r.fail) do if f == "point_table_id" then return true end end
@@ -98,8 +98,8 @@ for _, v in ipairs({ 1, 100, 0, -1, 9998, 10000, 3.5 }) do
     check("非法值未落盘 point_table_id=" .. tostring(v), cfg_mem.point_table_id == nil)
 end
 
--- 边界合法值：2、99
-for _, v in ipairs({ 2, 99 }) do
+-- 已注册的 EPM 点表
+for _, v in ipairs({ 2, 11 }) do
     r = set_one("point_table_id", v)
     check("set point_table_id=" .. v .. " 成功", r and r.r and r.r.success == "all", tostring(r and r.r))
 end

@@ -12,7 +12,6 @@
 按板型裁剪（本版新增）：
   参数白名单 REG 与全量读取顺序 PARAM_ORDER 都由 board.profile 生成：
     - 只有 enabled 的串口才出现 uX_baudrate / uX_databits / uX_stopbits / uX_parity
-      （EHV 的 u1 不启用 → u1_* 既查不到也写不进，set 返回 not_found）
     - 写使能参数名取 profile.write_enable_key
       （EPM = write_through_en，EHV = mqtt_do_en）
     - local_sample_ms 仅 EHV 有
@@ -37,7 +36,6 @@ local sender  = require "sender"
 local config  = require "config"
 local board   = require "board"
 local profile = board.profile
-local pt_index = require "pt_index"
 
 local trace = require "modbus_trace"
 local cfg = {}
@@ -111,6 +109,9 @@ elseif board.is_ehv then
     REG.up_slave_addr = { type = "number", min = 1, max = 247, requires_reboot = true }
     -- 一台网关一台循环泵：meter_index 决定上行四个区的地址偏移（每台 +100）
     REG.meter_index   = { type = "number", min = 1, max = 32,  requires_reboot = true }
+    REG.vfd_table_id = { type = "number", min = 0, max = 99, requires_reboot = true }
+    PARAM_ORDER[#PARAM_ORDER + 1] = "vfd_table_id"
+    PARAM_ORDER[#PARAM_ORDER + 1] = "active_vfd_table_id"
     -- point_table_id 不在 REG：由 status_get 以只读形式返回固定值 1
     PARAM_ORDER[#PARAM_ORDER + 1] = "point_table_id"
     PARAM_ORDER[#PARAM_ORDER + 1] = "up_slave_addr"
@@ -140,6 +141,7 @@ local READONLY = {
     sys_need_reboot = true, sys_last_error = true,
     -- EHV 的点表编号固定 1，只允许读；EPM 的该项在 REG 中（可写），REG 优先于此表
     point_table_id = true,
+    active_vfd_table_id = board.is_ehv,
 }
 
 -- ============================================================
@@ -182,6 +184,8 @@ local function status_get(key)
         return pending_reboot and "1" or "0"
     elseif key == "sys_last_error" then
         return last_error
+    elseif key == "active_vfd_table_id" and board.is_ehv then
+        return tostring(config.active_vfd_table_id or -1)
     elseif key == "point_table_id" then
         -- EHV 固定 1 号点表，只读展示；EPM 的该项在 REG 中，不会走到这里
         if board.is_ehv then return "1" end
@@ -286,6 +290,19 @@ end
 -- 规则与设备 set 一致：逐项独立，失败的进 fail / not_found，不影响其它项
 -- 写成功后：先回 setack，再发一条 change（只含真正变化的 tag）
 -- ============================================================
+-- 只在选表时加载，点表文件异常不能阻止 /s2 和 OTA 初始化。
+local function selected_table(tag, val)
+    local index = require "pt_index"
+    if tag == "vfd_table_id" then
+        local pt = index.pump(val)
+        if not pt then return nil end
+        local schema = require "point_schema"
+        if not schema.load(pt) then return nil end
+        return pt
+    end
+    return index.load(val)
+end
+
 function cfg.on_set(dev_key, body)
     local changed = {}          -- tag -> 新值字符串
     local fail_tags = {}
@@ -294,7 +311,15 @@ function cfg.on_set(dev_key, body)
     local reboot_before = pending_reboot
     local action_req = nil       -- 待执行动作（reboot / factoryReset）
 
-    for tag, raw in pairs(body) do
+    -- 同一包先切表，再应用现场显式指定的 U1 参数，不依赖 pairs 遍历顺序。
+    local tags = {}
+    local selector = board.is_ehv and "vfd_table_id" or "point_table_id"
+    if body[selector] ~= nil then tags[1] = selector end
+    for key in pairs(body) do
+        if key ~= selector then tags[#tags+1] = key end
+    end
+    for _, tag in ipairs(tags) do
+        local raw = body[tag]
         if tag == "sys_action" then
             local act = tostring(raw)
             if ACTIONS[act] then
@@ -310,6 +335,12 @@ function cfg.on_set(dev_key, body)
             local meta = REG[tag]
             if meta then
                 local val, code = validate(meta, raw)
+                local pt
+                if not code and tag == selector and val ~= 9999 then
+                    local ok, result = pcall(selected_table, tag, val)
+                    if ok and type(result) == "table" and type(result.meta) == "table" then pt = result
+                    else code = "invalid_value" end
+                end
                 if code ~= nil then
                     fail_tags[#fail_tags + 1] = tag
                     if meta.trace then trace_invalid = true end
@@ -319,7 +350,14 @@ function cfg.on_set(dev_key, body)
                     trace_values[tag] = val
                 else
                     local old = config.get(tag)
-                    local saved = config.set(tag, val)
+                    local saved, bound
+                    if tag == "vfd_table_id" then
+                        if tostring(old) ~= tostring(val) then
+                            saved, bound = config.select_vfd(val, pt.meta)
+                        end
+                    else
+                        saved = config.set(tag, val)
+                    end
                     if saved == false then
                         fail_tags[#fail_tags + 1] = tag
                         last_error = "save_failed"
@@ -328,20 +366,11 @@ function cfg.on_set(dev_key, body)
                         -- 只有真的改了值才标记待重启：全量回写未变化的需重启参数时不误报
                         if meta.requires_reboot then pending_reboot = true end
 
-                        -- 换表即覆写（仅 EPM）：点表编号变更时，把该点表自带的串口参数
-                        -- 整组写进配置文件并落盘，之后现场手改的 uX_* 会一直保留到这里下次换表。
-                        -- 值没变（同一编号重发）不触发，避免冲掉现场手调过的参数；
-                        -- 9999 与未注册编号取不到模块，自然不覆写。
-                        if tag == "point_table_id" then
-                            local pt = pt_index.load(val)
-                            if pt and pt.meta then
-                                local bound = config.bind_port_params(pt.meta)
-                                for _, k in ipairs(bound) do
-                                    changed[k] = tostring(config.get(k))
-                                end
-                                log.info("mqtt.cfg", "点表串口参数已覆写", "表=" .. tostring(val),
-                                         "变化字段=" .. #bound)
-                            end
+                        if tag == "point_table_id" and pt then
+                            bound = config.bind_port_params(pt.meta)
+                        end
+                        for _, k in ipairs(bound or {}) do
+                            changed[k] = tostring(config.get(k))
                         end
                     end
                     if saved ~= false then log.info("mqtt.cfg", "set 成功", tag, tostring(old) .. " -> " .. tostring(val)) end
@@ -353,7 +382,7 @@ function cfg.on_set(dev_key, body)
                 log.warn("mqtt.cfg", "set 只读项", tag)
 
             else
-                -- 本板没有的参数（例如 EHV 的 u1_baudrate）也走这里
+                -- 本板没有的参数（例如 EPM 的 vfd_table_id）也走这里
                 not_found_tags[#not_found_tags + 1] = tag
                 log.warn("mqtt.cfg", "set 未知参数", tag)
             end

@@ -20,7 +20,17 @@
 - 数据层未就绪（点表非法等保活场景）时所有查询返回空，绝不抛错，
   保证 MQTT/OTA 通道仍能工作。
 ]]
-local rt = require "runtime_v2"
+-- down/report 在建立 MQTT 运维通道前加载本模块。即便主程序已捕获数据层
+-- 加载错误，这里再次 require 也可能抛错，不能因此阻断 /s2 和 OTA。
+local loaded, rt, scale_ptct = pcall(function()
+    local runtime = require "runtime_v2"
+    local scale = require "scale_ptct"
+    return runtime, scale
+end)
+if not loaded or type(rt) ~= "table" or type(scale_ptct) ~= "table" then
+    log.error("data_src", "数据模块不可用，保留 MQTT 运维", tostring(rt))
+    rt = { ready = false }
+end
 
 local _M = {}
 
@@ -66,7 +76,6 @@ function _M.dev_of(p)
 end
 
 -- 主动上报和按 tag 查询共用同一换算。先换单位，再乘变比，避免整数乘法溢出。
-local scale_ptct = require "scale_ptct"
 local function mqtt_value(p)
     local v, err, ts = rt.get(p.id)
     local conv = p.mqtt_conv
